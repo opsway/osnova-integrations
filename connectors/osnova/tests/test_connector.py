@@ -77,6 +77,23 @@ class TestEmail:
         assert email_map.is_private(mail(label_names=["PRIVATE"]))
         assert not email_map.is_private(mail(label_names=["Clients/Private", "Privateer"]))
 
+    def test_jira_notifications_are_noise_people_at_atlassian_are_not(self):
+        # sync/jira sends the same change as a Jira event; any Atlassian site's Jira sender.
+        for sender in ("jira@example.atlassian.net", "Jira@Other-Site.atlassian.net "):
+            jira = mail(sender={"email": sender, "name": "Anna (Jira)"}, subject="[JIRA] (EX-1)")
+            assert email_map.noise(jira) == "Jira notification"
+        # A due-date reminder comes from the same sender and is skipped too.
+        due = mail(sender={"email": "jira@example.atlassian.net"}, subject="EX-60 due")
+        assert email_map.noise(due) == "Jira notification"
+        # A person at Atlassian, a look-alike domain, Confluence: still email.
+        for sender in (
+            "anna@atlassian.com",
+            "jira@example.atlassian.net.evil.com",
+            "jira.admin@example.atlassian.net",
+            "confluence@example.atlassian.net",
+        ):
+            assert email_map.noise(mail(sender={"email": sender})) is None
+
     def test_the_event(self):
         e = email_map.to_event(mail(), "opsway")
         assert e["id"] == "email:CA+abc@mail.gmail.com"
@@ -405,6 +422,8 @@ class TestPush:
             204,
             "noise",
         )
+        jira = mail(sender={"email": "jira@example.atlassian.net"}, rfc822_message_id="JIRA.1@x")
+        assert await handle("email", push(jira), S) == (204, "noise")
         assert await handle("email", push(mail(label_names=["Private"])), S) == (204, "private")
         assert route.call_count == 1
 

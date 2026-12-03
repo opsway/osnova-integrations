@@ -20,6 +20,10 @@ ROBOT = re.compile(
     r"notify|calendar-notification|calendar-server)([+.-][^@]*)?@",
     re.I,
 )
+# Jira Cloud's notifications (jira@<site>.atlassian.net): sync/jira already sends the same
+# change as a Jira event, and the email's own id would make Mind take it for a new one. Due-date
+# reminders come from here too; Mind has the due date from the issue's event.
+JIRA_NOTIFICATION = re.compile(r"^jira@[a-z0-9-]+\.atlassian\.net$", re.I)
 NOISY_LABELS = {
     "CATEGORY_PROMOTIONS",
     "CATEGORY_SOCIAL",
@@ -42,10 +46,13 @@ def email_id(r: dict) -> str:
 
 
 def noise(r: dict) -> str | None:
-    """Why an email is noise, or None: robots, Gmail's promotions and social, calendar notices."""
-    sender = (r.get("sender") or {}).get("email") or ""
+    """Why an email is noise, or None: robots, Jira's notifications, Gmail's promotions and
+    social, calendar notices."""
+    sender = ((r.get("sender") or {}).get("email") or "").strip()
     if ROBOT.match(sender):
         return "automatic sender"
+    if JIRA_NOTIFICATION.match(sender):
+        return "Jira notification"
     if NOISY_LABELS & set(r.get("label_ids") or []):
         return "promotions, social or spam"
     if CALENDAR.match((r.get("subject") or "").strip()):
