@@ -141,6 +141,19 @@ class TestPush:
         e = ev(a_push(commit(username=None, email="Peter@Example.com", name="Peter")))
         assert e["people"][0]["uid"] == "email:opsway:peter@example.com"
 
+    def test_a_cited_key_names_its_project_once(self):
+        e = ev(a_push(commit(message="OSNOVA-7 one"), commit("b2", "OSNOVA-8 and ORC-32 two")))
+        jira = [r["uid"] for r in e["refs"] if r["uid"].startswith("jira:")]
+        assert jira == ["jira:example:issue:OSNOVA-7", "jira:example:project:OSNOVA",
+                        "jira:example:issue:OSNOVA-8", "jira:example:issue:ORC-32",
+                        "jira:example:project:ORC"]
+
+    def test_a_branch_names_its_key_and_project(self):
+        e = ev(a_push(commit(message="no key"), ref="refs/heads/LMN2-118-fix"))
+        uids = [r["uid"] for r in e["refs"]]
+        assert "jira:example:issue:LMN2-118" in uids
+        assert "jira:example:project:LMN2" in uids
+
     def test_jira_keys_are_keys(self):
         assert gh.jira_keys("LMN2-118 utf-8 UTF-8 SHA-256 osnova-7 OSNOVA-7 LMN2-118 "
                             "RC-01") == ["LMN2-118", "OSNOVA-7"]
@@ -165,6 +178,7 @@ class TestPullRequest:
                                 "label": "opsway/osnova#12 Read GitHub (OSNOVA-7)",
                                 "url": "https://github.com/opsway/osnova/pull/12"}
         assert {"uid": "jira:example:issue:OSNOVA-7"} in e["refs"]
+        assert {"uid": "jira:example:project:OSNOVA"} in e["refs"]
         assert "Branch: osnova-7-reader → main" in e["summary"]
         assert e["summary"].endswith("Adds readers/github.")
 

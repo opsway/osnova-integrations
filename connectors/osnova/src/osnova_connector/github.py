@@ -51,9 +51,11 @@ Uids are sync/github's (`github:<host>:repo:<node id>`, `…:commit:<sha>`,
 by number, so a comment GitHub delivers as an issue comment meets its pull request. A person is
 `email:<instance>:<address>` when the reader knew their work address, or a commit's author
 address is on one of the organization's domains (mail, calendar and Grain name people so), else
-the account. A cited Jira key is `jira:<site>:issue:<KEY>`, so code meets
-its issue. Every event id is the fact's own (a sha, a review, a run attempt, a comment's last
-edit), so a redelivery is the same id and Mind keeps one.
+the account. A cited Jira key is `jira:<site>:issue:<KEY>`, so code meets its issue, with its
+project `jira:<site>:project:<PREFIX>` beside it (once per project), so code meets the agents
+that follow the project; a key that is no project's matches nobody. Every event id is the fact's
+own (a sha, a review, a run attempt, a comment's last edit), so a redelivery is the same id and
+Mind keeps one.
 """
 
 from __future__ import annotations
@@ -161,7 +163,14 @@ class _Map:
         return _ref(self.repo_uid(), self.full, self.repo.get("html_url"))
 
     def jira_refs(self, *texts: str | None) -> list[dict]:
-        return [{"uid": f"jira:{self.jira_site}:issue:{k}"} for k in jira_keys(*texts)]
+        """Each cited issue, and its project beside the first issue citing it (OSNOVA-91)."""
+        refs: list[dict] = []
+        for key in jira_keys(*texts):
+            refs.append({"uid": f"jira:{self.jira_site}:issue:{key}"})
+            project = {"uid": f"jira:{self.jira_site}:project:{key.rsplit('-', 1)[0]}"}
+            if project not in refs:
+                refs.append(project)
+        return refs
 
     # -- people -------------------------------------------------------------------------------
 
