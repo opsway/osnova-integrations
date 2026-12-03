@@ -4,8 +4,12 @@ The reader publishes every webhook delivery as GitHub sent it, with `people` (lo
 address and name) and, for a finished workflow run, `ci` (how the run before it ended, and the
 last green run). What is news is decided here:
 
-  push                one event per push of new commits to a branch: who, how many, their subjects
-  pull_request        opened, reopened, ready for review, review requested, assigned, merged, closed
+  push                one event per push of new commits to a branch: who, how many, their subjects;
+                      a push to a branch with an open pull request is that pull request's
+                      episode, and a push whose branch got a pull request after it is left to
+                      that pull request's event (OSNOVA-90, below)
+  pull_request        opened (listing its commits), reopened, ready for review, review requested,
+                      assigned, merged, closed
   pull_request_review submitted (a bare "commented" with no text is no news)
   pull_request_review_comment, issue_comment
                       a comment, created or edited, with its text
@@ -26,6 +30,21 @@ and nothing else. Dropped as noise, a bot being an earlier decision's rule:
   - a push with no distinct commit, and a fork's push of more than 20 commits with none by
     anyone of ours (an upstream sync)
   - a run a bot started on a branch other than the default; a green run that ends nothing
+
+A push and its pull request (OSNOVA-90). readers/github adds `pulls` to a push to a feature
+branch (not the default branch, not main/stage/Live): the pull requests whose head is that
+branch, as GitHub has them when the push is published. A push that created its branch is
+published two minutes late (the reader's hold), so a pull request opened on it in that time is
+there. Then:
+
+  - a pull request opened at or after the push (by a person) carries the push's commits in its
+    own `pr.opened` event, so the push makes no event: one wake-up, not two;
+  - else, an open pull request makes the push its episode (the pull request's uid), so Mind
+    takes each later commit as the same memory presented again and lowers it each time.
+
+Without `pulls` (the default branch, or a lookup that failed), a push goes as it always did.
+A `pr.opened` whose `commits` couldn't be read goes without its list: the carried push's commits
+are then named nowhere in Mind but on GitHub (a lookup failure on both deliveries).
 
 Uids are sync/github's (`github:<host>:repo:<node id>`, `…:commit:<sha>`,
 `…:account:<login>`); a pull request or issue is `github:<host>:pull|issue:<repo node id>#<n>`,
@@ -213,6 +232,45 @@ def _event(m: _Map, id_: str, t: str | None, type_: str, title: str, summary: st
 # -- events --------------------------------------------------------------------------------
 
 
+def _commit_lines(commits: list[dict], total: int) -> list[str]:
+    lines = [f"- {_subject(c.get('message'))} ({(c.get('id') or '')[:7]}, "
+             f"{(c.get('author') or {}).get('name') or '?'})" for c in commits[:COMMITS_SHOWN]]
+    if total > COMMITS_SHOWN:
+        lines.append(f"- … and {total - COMMITS_SHOWN} more")
+    return lines
+
+
+def _commit_refs(m: _Map, commits: list[dict]) -> list[dict]:
+    return [_ref(f"github:{m.host}:commit:{c['id'].lower()}", _subject(c.get("message")),
+                 c.get("url")) for c in commits[:COMMITS_SHOWN] if c.get("id")]
+
+
+def _at(value) -> datetime | None:
+    when = _when(value)
+    try:
+        return datetime.fromisoformat(when.replace("Z", "+00:00")) if when else None
+    except ValueError:
+        return None
+
+
+def _branch_pulls(m: _Map) -> tuple[bool, dict | None]:
+    """From the reader's `pulls`: whether a pull request opened since this push carries it,
+    and the open pull request whose episode this push is otherwise."""
+    pulls = m.rec.get("pulls")
+    if not isinstance(pulls, list):
+        return False, None
+    pulls = [p for p in pulls if isinstance(p, dict) and p.get("number")]
+    pushed = _at(m.repo.get("pushed_at")) or _at(m.rec.get("received_at"))
+    for p in pulls:
+        opened, user = _at(p.get("created_at")), p.get("user") or {}
+        # A bot's pull request makes no event, so it can't carry the push.
+        if (pushed and opened and opened >= pushed
+                and not is_bot(user.get("login"), user.get("type"))):
+            return True, None
+    open_ = sorted((p for p in pulls if p.get("state") == "open"), key=lambda p: p["number"])
+    return False, (open_[0] if open_ else None)
+
+
 def _push(m: _Map) -> dict | None:
     p = m.p
     ref = p.get("ref") or ""
@@ -235,6 +293,10 @@ def _push(m: _Map) -> dict | None:
         # it. A fork is not filtered for being one: opsway/acme holds a client's real work,
         # some of it by people the directory can't name.
         return None
+    carried, pull = _branch_pulls(m)
+    if carried:
+        # Its pull request's `pr.opened` lists these commits: that event is the news.
+        return None
     names = list(dict.fromkeys((c.get("author") or {}).get("name") or "?" for c in commits))
     n = len(commits)
     title = f"{m.full}: {n} commit{'s' if n != 1 else ''} to {branch} by {', '.join(names[:3])}"
@@ -242,22 +304,28 @@ def _push(m: _Map) -> dict | None:
         title += f" and {len(names) - 3} more"
     if n == 1:
         title += f": {_subject(commits[0].get('message'))}"
-    lines = [f"- {_subject(c.get('message'))} ({c.get('id', '')[:7]}, "
-             f"{(c.get('author') or {}).get('name') or '?'})" for c in commits[:COMMITS_SHOWN]]
-    if n > COMMITS_SHOWN:
-        lines.append(f"- … and {n - COMMITS_SHOWN} more")
+    lines = _commit_lines(commits, n)
+    extra: dict = {}
+    if pull:
+        lines += ["", f"Pull request: #{pull['number']} {_clip(pull.get('title'), 200)}".rstrip()]
     if p.get("compare"):
         lines += ["", f"Compare: {p['compare']}"]
-    refs = [m.repo_ref()] + [
-        _ref(f"github:{m.host}:commit:{c['id'].lower()}", _subject(c.get("message")), c.get("url"))
-        for c in commits[:COMMITS_SHOWN] if c.get("id")]
+    refs = [m.repo_ref()] + _commit_refs(m, commits)
+    if pull:
+        # The pull request's uid, as its own events ref it: each later commit to it is the same
+        # memory presented again, and Mind's habituation lowers it.
+        uid = m.numbered_uid("pull", pull["number"])
+        extra["episode"] = uid
+        refs.append(_ref(uid, f"{m.full}#{pull['number']} {_clip(pull.get('title'), LABEL_MAX)}",
+                         pull.get("html_url")))
     refs += m.jira_refs(branch, *(c.get("message") for c in commits))
     pusher = p.get("pusher") or {}
     return _event(
         m, f"{m.repo_uid()}:push:{branch[:ID_PART_MAX]}:{p.get('after', '')}",
         _when(m.repo.get("pushed_at")), "push", title, "\n".join(lines), refs,
         _people(*authors, m.person("by", login=m.sender.get("login") or pusher.get("name"),
-                                   email=pusher.get("email"))))
+                                   email=pusher.get("email"))),
+        **extra)
 
 
 def _pull_ref(m: _Map, pr: dict) -> dict:
@@ -291,16 +359,25 @@ def _pull_request(m: _Map) -> dict | None:
         if pr.get("changed_files") is not None and pr.get("additions") is not None else "",
         f"Link: {pr.get('html_url')}" if pr.get("html_url") else "",
     ]
+    # Its commits (readers/github reads them for `opened`): a new branch's push is left to this
+    # event, so what the push would have said is said here.
+    commits = [c for c in m.rec.get("commits") or [] if isinstance(c, dict)] \
+        if kind == "opened" else []
     body = (pr.get("body") or "").strip() if kind in ("opened", "ready_for_review") else ""
-    summary = "\n".join(f for f in facts if f) + (f"\n\n{body}" if body else "")
+    summary = "\n".join(f for f in facts if f)
+    if commits:
+        total = max(len(commits), pr.get("commits") or 0)
+        summary += "\n\n" + "\n".join([f"Commits ({total}):", *_commit_lines(commits, total)])
+    summary += f"\n\n{body}" if body else ""
     who = ((target or {}).get("login") or (m.p.get("requested_team") or {}).get("slug")
            or "-")[:ID_PART_MAX]
     return _event(
         m, f"{m.numbered_uid('pull', pr['number'])}:{kind}:{who}:{pr.get('updated_at', '')}",
         pr.get("merged_at") if kind == "merged" else pr.get("updated_at"),
         f"pr.{kind}", f"{m.full}#{pr['number']} {_clip(pr.get('title'), 200)}: {verb}", summary,
-        [_pull_ref(m, pr), m.repo_ref(),
-         *m.jira_refs(pr.get("title"), (pr.get("head") or {}).get("ref"), pr.get("body"))],
+        [_pull_ref(m, pr), m.repo_ref(), *_commit_refs(m, commits),
+         *m.jira_refs(pr.get("title"), (pr.get("head") or {}).get("ref"), pr.get("body"),
+                      *(c.get("message") for c in commits))],
         _people(m.user("author", pr.get("user")), m.user("by", m.sender),
                 m.user("reviewer" if kind == "review_requested" else "assignee", target)))
 

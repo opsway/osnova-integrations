@@ -3,12 +3,16 @@
     POST /github/events   the GitHub App's webhook. Public, signature-verified.
     GET  /livez  /readyz
 
-One delivery: check its size, its HMAC and its account; add who its people are and,
-for a completed workflow run, how the runs before it ended; publish it to
-`github-ingested`; answer. GitHub waits 10 seconds for an answer and marks a
-delivery failed after that, so nothing here waits longer than the CI lookup's
+One delivery: check its size, its HMAC and its account; add who its people are and what
+GitHub didn't say: for a completed workflow run, how the runs before it ended; for a push to
+a feature branch, its pull requests; for a pull request opened, its commits (pulls.py);
+publish it to `github-ingested`; answer. GitHub waits 10 seconds for an answer and marks a
+delivery failed after that, so nothing here waits longer than one lookup's
 4-second budget and a publish. A failed delivery can be redelivered from the App's
 settings for three days.
+
+A push that creates a feature branch is the exception: it is answered at once (202) and
+published `PUSH_HOLD_SECONDS` later, with the pull requests its branch has by then.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ import httpx
 import structlog
 from fastapi import FastAPI, HTTPException, Request, Response
 
-from . import ci, record, secrets, signature
+from . import ci, pulls, record, secrets, signature
 from .config import Settings, get_settings
 from .github import GitHubApp
 from .people import Directory
@@ -31,8 +35,14 @@ from .publisher import Publisher, TooLarge
 
 log = structlog.get_logger(__name__)
 
-# The budget for the one API call a delivery may make (CI context), inside GitHub's 10 s.
-CI_LOOKUP_SECONDS = 4.0
+# The budget for the one API call a delivery may make (CI context, a branch's pull requests,
+# a pull request's commits), inside GitHub's 10 s.
+LOOKUP_SECONDS = 4.0
+# What a shutdown may spend publishing held pushes, inside Cloud Run's 10 s after SIGTERM.
+FLUSH_SECONDS = 8.0
+# A held push's publish is tried this many times: GitHub already has its answer, so nothing
+# else would try again.
+HELD_PUBLISH_TRIES = 3
 
 
 def _configure_logging(level: str) -> None:
@@ -55,8 +65,10 @@ class Deps:
     webhook_secret: str
     publisher: Publisher
     directory: Directory
-    # None when the App's key isn't configured: deliveries still go, without people or CI.
+    # None when the App's key isn't configured: deliveries still go, without people, CI, pull
+    # requests or commits, and nothing is held.
     github: GitHubApp | None = None
+    holds: pulls.Holds
 
 
 deps = Deps()
@@ -82,6 +94,7 @@ async def lifespan(app: FastAPI):
         s.webhook_secret, s.webhook_secret_name, "github webhook secret")
     deps.publisher = Publisher(s.events_topic_path, s.gzip_over_bytes)
     deps.directory = Directory(s.domains, s.fixed_emails)
+    deps.holds = pulls.Holds(s.push_hold_seconds, s.held_max)
     http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
     refresh = None
     if s.app_id and (s.private_key or s.private_key_name):
@@ -97,6 +110,10 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # Held pushes go now, before the client they look up with closes.
+        if len(deps.holds):
+            log.info("publishing held pushes before stopping", held=len(deps.holds))
+        await deps.holds.flush(FLUSH_SECONDS)
         if refresh:
             refresh.cancel()
             with suppress(asyncio.CancelledError):
@@ -135,12 +152,82 @@ async def _ci_context(payload: dict) -> dict | None:
             if attempt > 1 else asyncio.sleep(0))
 
     try:
-        earlier, before = await asyncio.wait_for(lookups(), CI_LOOKUP_SECONDS)
+        earlier, before = await asyncio.wait_for(lookups(), LOOKUP_SECONDS)
     except Exception as exc:  # noqa: BLE001
         log.warning("ci context unavailable", repo=repo, run=run.get("id"),
                     error=type(exc).__name__)
         return None
     return ci.context(run, earlier, before)
+
+
+async def _pulls_context(payload: dict, branch: str) -> list[dict] | None:
+    """The pull requests whose head is `branch`, newest first, or None when they can't be
+    read in time."""
+    repo = payload.get("repository") or {}
+    owner = (repo.get("owner") or {}).get("login")
+    if not deps.github or not repo.get("full_name") or not owner:
+        return None
+    try:
+        found = await asyncio.wait_for(
+            deps.github.branch_pulls(repo["full_name"], owner, branch), LOOKUP_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("branch pulls unavailable", repo=repo.get("full_name"),
+                    error=type(exc).__name__)
+        return None
+    return [pulls.pull_summary(p) for p in found if isinstance(p, dict)]
+
+
+async def _commits_context(payload: dict) -> list[dict] | None:
+    """A pull request's commits, or None when they can't be read in time."""
+    repo = (payload.get("repository") or {}).get("full_name")
+    number = (payload.get("pull_request") or {}).get("number")
+    if not deps.github or not repo or not number:
+        return None
+    try:
+        found = await asyncio.wait_for(deps.github.pull_commits(repo, number), LOOKUP_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("pull commits unavailable", repo=repo, pull=number,
+                    error=type(exc).__name__)
+        return None
+    return [pulls.commit_summary(c) for c in found if isinstance(c, dict)]
+
+
+async def _publish(data: bytes, event: str, action: str, delivery: str, repo: str) -> None:
+    await deps.publisher.publish(data, event=event, action=action, delivery=delivery, repo=repo)
+
+
+def _held_release(payload: dict, raw: bytes, delivery: str, received_at: str, branch: str):
+    """What publishes a held push when its hold is over."""
+    repo = (payload.get("repository") or {}).get("full_name") or ""
+
+    async def release() -> None:
+        found = await _pulls_context(payload, branch)
+        data = record.build(
+            delivery=delivery, event="push", received_at=received_at,
+            host=deps.settings.github_host,
+            people=deps.directory.lookup(record.logins_in(payload)), ci=None,
+            pulls=found, held_seconds=deps.holds.seconds, raw_payload=raw)
+        for attempt in range(1, HELD_PUBLISH_TRIES + 1):
+            try:
+                await _publish(data, "push", "", delivery, repo)
+            except TooLarge as exc:
+                log.error("held push too large to publish", delivery=delivery, repo=repo,
+                          size=str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("held push publish failed", delivery=delivery, attempt=attempt,
+                            error=str(exc)[:200])
+                if attempt < HELD_PUBLISH_TRIES:
+                    await asyncio.sleep(1)
+                continue
+            log.info("held push published", delivery=delivery, repo=repo,
+                     pulls=None if found is None else len(found))
+            return
+        # GitHub had its answer: only a redelivery from the App's Advanced page brings it back.
+        log.error("held push lost: redeliver it from the App's Advanced page",
+                  delivery=delivery, repo=repo)
+
+    return release
 
 
 @app.post("/github/events")
@@ -188,16 +275,31 @@ async def github_events(request: Request) -> Response:
         raise HTTPException(status_code=403, detail="unexpected account")
 
     action = payload.get("action") or ""
+    received_at = datetime.now(UTC).isoformat()
+    repo = (payload.get("repository") or {}).get("full_name") or ""
     context = (await _ci_context(payload)
                if event == "workflow_run" and action == "completed" else None)
+    extra: dict = {}
+    logins = record.logins_in(payload)
+    branch = (pulls.feature_branch(payload, deps.settings.excepted_branches)
+              if event == "push" else None)
+    if branch and pulls.creates_branch(payload) and deps.github:
+        # A new branch: its pull request usually follows within seconds (pulls.py).
+        if deps.holds.hold(_held_release(payload, raw, delivery, received_at, branch)):
+            log.info("push held", delivery=delivery, repo=repo, seconds=deps.holds.seconds)
+            return Response(status_code=202)
+        log.warning("hold full: push published at once", delivery=delivery, held=len(deps.holds))
+    if branch:
+        extra["pulls"] = await _pulls_context(payload, branch)
+    elif event == "pull_request" and action == "opened":
+        extra["commits"] = await _commits_context(payload)
+        logins |= record.logins_in(extra["commits"] or [])
     data = record.build(
-        delivery=delivery, event=event, received_at=datetime.now(UTC).isoformat(),
+        delivery=delivery, event=event, received_at=received_at,
         host=deps.settings.github_host,
-        people=deps.directory.lookup(record.logins_in(payload)), ci=context, raw_payload=raw)
-    repo = (payload.get("repository") or {}).get("full_name") or ""
+        people=deps.directory.lookup(logins), ci=context, raw_payload=raw, **extra)
     try:
-        await deps.publisher.publish(data, event=event, action=action, delivery=delivery,
-                                     repo=repo)
+        await _publish(data, event, action, delivery, repo)
     except TooLarge as exc:
         # Redelivering it would fail the same way; say so and let it go.
         log.error("delivery too large to publish", github_event=event, delivery=delivery, repo=repo,
