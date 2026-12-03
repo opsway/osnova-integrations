@@ -205,6 +205,120 @@ class TestPullRequest:
                                                        "pull_request": pr()}))["id"]
 
 
+# The push in REPO is at 2026-11-04T12:00:00Z (repository.pushed_at).
+PULL_SEEN = {"number": 12, "state": "open", "draft": False, "title": "Read GitHub (OSNOVA-7)",
+             "html_url": "https://github.com/opsway/osnova/pull/12", "merged_at": None,
+             "user": {"login": "Anna-K", "type": "User"}}
+
+
+def branch_push(pulls, **over) -> dict:
+    r = a_push(commit(), ref="refs/heads/osnova-7-reader", **over)
+    r["pulls"] = pulls
+    return r
+
+
+class TestPushAndItsPullRequest:
+    """OSNOVA-90: a new branch's push and its pull request are one event; later commits to an
+    open pull request are its episode."""
+
+    def test_new_branch_whose_pull_request_opened_in_the_hold_is_left_to_it(self):
+        held = branch_push([{**PULL_SEEN, "created_at": "2026-11-04T12:00:03Z"}],
+                           created=True)
+        held["held_seconds"] = 120
+        assert ev(held) is None
+
+    def test_the_pull_request_lists_the_push_commits(self):
+        e = ev({**rec("pull_request", {"action": "opened", "pull_request": pr(commits=2)}),
+                "commits": [commit(), commit("b2c3d4", "LMN2-118 second", name="Ext")]})
+        assert "Commits (2):\n- OSNOVA-7 read the webhook (a1b2c3d, Anna K)\n" \
+               "- LMN2-118 second (b2c3d4, Ext)" in e["summary"]
+        assert e["summary"].endswith("Adds readers/github.")
+        uids = [r["uid"] for r in e["refs"]]
+        assert "github:github.com:commit:a1b2c3d4e5" in uids
+        assert "jira:example:issue:LMN2-118" in uids
+        assert "episode" not in e  # pull request events are as they were
+
+    def test_new_branch_without_a_pull_request_goes_after_the_hold(self):
+        held = branch_push([], created=True)
+        held["held_seconds"] = 120
+        e = ev(held)
+        assert e["type"] == "push" and "episode" not in e
+        assert e["id"] == f"github:github.com:repo:R_kgDOabc:push:osnova-7-reader:{'f' * 40}"
+        assert e["t"].startswith("2026-11-04T12:00:00")  # when it was pushed, not released
+
+    def test_a_closed_pull_request_from_before_does_not_carry_it(self):
+        old = {**PULL_SEEN, "state": "closed", "created_at": "2026-10-01T09:00:00Z"}
+        e = ev(branch_push([old], created=True))
+        assert e["type"] == "push" and "episode" not in e
+
+    def test_a_bots_pull_request_does_not_carry_it(self):
+        bots = {**PULL_SEEN, "created_at": "2026-11-04T12:00:03Z",
+                "user": {"login": "dependabot[bot]", "type": "Bot"}}
+        assert ev(branch_push([bots], created=True))["type"] == "push"
+
+    def test_push_to_a_branch_with_an_open_pull_request_is_its_episode(self):
+        e = ev(branch_push([{**PULL_SEEN, "created_at": "2026-11-03T08:00:00Z"}]))
+        every_uid_is_one(e)
+        # The pull request's own uid, as its pr.* events ref it.
+        assert e["episode"] == "github:github.com:pull:R_kgDOabc#12"
+        assert {"uid": "github:github.com:pull:R_kgDOabc#12",
+                "label": "opsway/osnova#12 Read GitHub (OSNOVA-7)",
+                "url": "https://github.com/opsway/osnova/pull/12"} in e["refs"]
+        assert "Pull request: #12 Read GitHub (OSNOVA-7)" in e["summary"]
+        assert e["episode"] == ev(rec("pull_request", {"action": "opened",
+                                                       "pull_request": pr()}))["refs"][0]["uid"]
+
+    def test_every_later_commit_is_the_same_episode(self):
+        before = {**PULL_SEEN, "created_at": "2026-11-03T08:00:00Z"}
+        one = ev(branch_push([before]))
+        two = ev(branch_push([before], after="e" * 40))
+        assert one["id"] != two["id"] and one["episode"] == two["episode"]
+
+    def test_main_pushes_are_untouched(self):
+        # No `pulls` (the reader looks nothing up for main): the event as before this change.
+        e = ev(a_push(commit()))
+        assert set(e) == {"id", "t", "source", "type", "title", "summary", "refs", "people"}
+        assert e["summary"] == ("- OSNOVA-7 read the webhook (a1b2c3d, Anna K)\n\n"
+                                "Compare: https://github.com/opsway/osnova/compare/x...y")
+        assert e == ev({**a_push(commit()), "pulls": None})
+
+    def test_pushed_at_is_the_line(self):
+        assert REPO["pushed_at"] == 1793793600  # 2026-11-04T12:00:00Z, which these tests use
+        same_second = {**PULL_SEEN, "created_at": "2026-11-04T12:00:00Z"}
+        assert ev(branch_push([same_second], created=True)) is None
+        merged_since = {**PULL_SEEN, "state": "closed", "merged_at": "2026-11-04T12:01:30Z",
+                        "created_at": "2026-11-04T12:00:30Z"}
+        assert ev(branch_push([merged_since], created=True)) is None  # its pr.opened went
+        a_second_before = {**PULL_SEEN, "created_at": "2026-11-04T11:59:59Z"}
+        assert ev(branch_push([a_second_before]))["episode"].endswith("#12")
+
+    def test_the_oldest_open_pull_request_is_the_episode(self):
+        e = ev(branch_push([{**PULL_SEEN, "number": 15, "created_at": "2026-11-03T09:00:00Z"},
+                            {**PULL_SEEN, "created_at": "2026-11-03T08:00:00Z"}]))
+        assert e["episode"] == "github:github.com:pull:R_kgDOabc#12"
+
+    def test_failed_lookup_goes_as_before(self):
+        e = ev(branch_push(None, created=True))
+        assert e["type"] == "push" and "episode" not in e
+
+    @respx.mock
+    async def test_handle_sends_nothing_for_a_push_its_pull_request_carries(self):
+        route = respx.post(OBSERVE).mock(return_value=httpx.Response(200, json={"accepted": []}))
+        held = branch_push([{**PULL_SEEN, "created_at": "2026-11-04T12:01:00Z"}], created=True)
+        assert await handle("github", push(held), S) == (204, "no event")
+        assert not route.called
+
+    @respx.mock
+    async def test_handle_sends_the_episode(self):
+        e = ev(branch_push([{**PULL_SEEN, "created_at": "2026-11-03T08:00:00Z"}]))
+        route = respx.post(OBSERVE).mock(
+            return_value=httpx.Response(200, json={"accepted": [e["id"]]}))
+        rec_ = branch_push([{**PULL_SEEN, "created_at": "2026-11-03T08:00:00Z"}])
+        assert await handle("github", push(rec_), S) == (204, "ingested")
+        sent = json.loads(route.calls[0].request.content)["events"][0]
+        assert sent["episode"] == "github:github.com:pull:R_kgDOabc#12"
+
+
 class TestReviewAndComments:
     def test_review(self):
         e = ev(rec("pull_request_review", {

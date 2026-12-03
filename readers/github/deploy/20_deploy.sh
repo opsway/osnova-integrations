@@ -10,6 +10,11 @@
 # memory is sized for concurrency × that: 10 × 25 MB in 1 GiB. Raising concurrency
 # without memory reopens the DoS the ceiling exists to close.
 #
+# --no-cpu-throttling: a push that creates a branch is held PUSH_HOLD_SECONDS (120) in the
+# process and published after the webhook was answered (pulls.py, OSNOVA-90). With CPU only
+# during requests that timer, and the member directory's refresh, may not run until the next
+# delivery. The one warm instance (MIN_INSTANCES) is then billed for its CPU while idle too.
+#
 # LOGIN_EMAILS goes with `|` as gcloud's delimiter: its values are addresses, so `@`
 # can't be, and its pairs
 # are comma-separated.
@@ -41,7 +46,7 @@ gcloud run deploy "$SERVICE" \
   --service-account="$READER_SA_EMAIL" \
   --allow-unauthenticated --ingress=all \
   --min-instances="$MIN_INSTANCES" --max-instances="$MAX_INSTANCES" \
-  --cpu=1 --memory=1Gi --cpu-boost --concurrency=10 --timeout=30 \
+  --cpu=1 --memory=1Gi --cpu-boost --no-cpu-throttling --concurrency=10 --timeout=30 \
   --set-env-vars="PROJECT_ID=${PROJECT},TOPIC_PROJECT_ID=${TOPIC_PROJECT},EVENTS_TOPIC=${EVENTS_TOPIC}" \
   --set-env-vars="APP_ID=${APP_ID},EXPECTED_ACCOUNT=${EXPECTED_ACCOUNT}" \
   --set-env-vars="WEBHOOK_SECRET_NAME=${WEBHOOK_SECRET_NAME},PRIVATE_KEY_NAME=${PRIVATE_KEY_NAME}" \

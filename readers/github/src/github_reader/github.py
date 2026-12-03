@@ -1,8 +1,9 @@
 """GitHub's API, as the App.
 
-Two questions only, both things a webhook payload doesn't say: who the members are
-(their verified-domain addresses), and how a workflow's earlier runs on a branch
-ended. Everything is read-only; the App holds no write permission.
+Things a webhook payload doesn't say: who the members are (their verified-domain
+addresses), how a workflow's earlier runs on a branch ended, which pull requests a
+branch is the head of, and which commits a pull request brings. Everything is
+read-only; the App holds no write permission.
 
 The App authenticates with a short JWT signed by its private key, trades it for an
 installation token on the organization, and keeps that token until shortly before
@@ -19,6 +20,11 @@ import jwt
 import structlog
 
 log = structlog.get_logger(__name__)
+
+# How many pull requests a branch lookup reads (newest first), and how many commits of a pull
+# request are listed: the connector shows 30 at most.
+PULLS_WINDOW = 10
+COMMITS_WINDOW = 30
 
 # How many earlier runs a CI lookup reads. A red stretch longer than this has an
 # unknown start; the episode then says so rather than guessing (ci.py).
@@ -114,3 +120,22 @@ class GitHubApp:
         if r.status_code != 200:
             raise GitHubError(f"attempt {attempt} of {repo} run {run_id}: {r.status_code}")
         return r.json().get("conclusion")
+
+    async def branch_pulls(self, repo: str, owner: str, branch: str) -> list[dict]:
+        """The pull requests whose head is `owner:branch`, open or closed, newest first."""
+        r = await self._http.get(
+            f"{self._api}/repos/{repo}/pulls", headers=await self._headers(),
+            params={"head": f"{owner}:{branch}", "state": "all", "sort": "created",
+                    "direction": "desc", "per_page": PULLS_WINDOW})
+        if r.status_code != 200:
+            raise GitHubError(f"pulls of {repo} from {branch}: {r.status_code}")
+        return r.json()
+
+    async def pull_commits(self, repo: str, number: int) -> list[dict]:
+        """A pull request's first commits, oldest first."""
+        r = await self._http.get(
+            f"{self._api}/repos/{repo}/pulls/{number}/commits", headers=await self._headers(),
+            params={"per_page": COMMITS_WINDOW})
+        if r.status_code != 200:
+            raise GitHubError(f"commits of {repo}#{number}: {r.status_code}")
+        return r.json()

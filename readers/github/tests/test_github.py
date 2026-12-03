@@ -57,3 +57,20 @@ async def test_completed_runs_asks_for_the_branch():
             "opsway/r", 7, "main") == [{"id": 1}]
     params = runs.calls[0].request.url.params
     assert params["branch"] == "main" and params["status"] == "completed"
+
+
+@respx.mock
+async def test_branch_pulls_asks_for_the_head_newest_first():
+    respx.get(f"{API}/orgs/opsway/installation").respond(200, json={"id": 42})
+    respx.post(f"{API}/app/installations/42/access_tokens").respond(
+        201, json={"token": "ghs_x", "expires_at": "2999-01-01T00:00:00Z"})
+    pulls = respx.get(f"{API}/repos/opsway/r/pulls").respond(200, json=[{"number": 5}])
+    commits = respx.get(f"{API}/repos/opsway/r/pulls/5/commits").respond(200, json=[{"sha": "a"}])
+    async with httpx.AsyncClient() as http:
+        gh = GitHubApp("1", PEM, "opsway", API, http)
+        assert await gh.branch_pulls("opsway/r", "opsway", "feat/x") == [{"number": 5}]
+        assert await gh.pull_commits("opsway/r", 5) == [{"sha": "a"}]
+    params = pulls.calls[0].request.url.params
+    assert params["head"] == "opsway:feat/x" and params["state"] == "all"
+    assert params["sort"] == "created" and params["direction"] == "desc"
+    assert commits.calls[0].request.url.params["per_page"] == "30"

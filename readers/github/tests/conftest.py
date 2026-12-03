@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from github_reader import app as app_module  # noqa: E402
 from github_reader.config import Settings  # noqa: E402
 from github_reader.people import Directory  # noqa: E402
+from github_reader.pulls import Holds  # noqa: E402
 
 SECRET = "test-webhook-secret"  # noqa: S105
 
@@ -39,12 +40,29 @@ class FakePublisher:
 
 class FakeGitHub:
     def __init__(self, runs: list[dict] | None = None, fail: bool = False,
-                 attempt: str | None = None) -> None:
+                 attempt: str | None = None, pulls: list[dict] | None = None,
+                 commits: list[dict] | None = None) -> None:
         self.runs = runs or []
         self.fail = fail
         self.attempt = attempt
+        self.pulls = pulls or []
+        self.commits = commits or []
         self.calls: list[tuple] = []
         self.attempts: list[tuple] = []
+        self.pull_calls: list[tuple] = []
+        self.commit_calls: list[tuple] = []
+
+    async def branch_pulls(self, repo, owner, branch):
+        self.pull_calls.append((repo, owner, branch))
+        if self.fail:
+            raise RuntimeError("api down")
+        return self.pulls
+
+    async def pull_commits(self, repo, number):
+        self.commit_calls.append((repo, number))
+        if self.fail:
+            raise RuntimeError("api down")
+        return self.commits
 
     async def completed_runs(self, repo, workflow_id, branch):
         self.calls.append((repo, workflow_id, branch))
@@ -76,6 +94,7 @@ def client():
          "organizationVerifiedDomainEmails": ["anna@example.com"]},
     ])
     app_module.deps.github = None
+    app_module.deps.holds = Holds(s.push_hold_seconds, s.held_max)
     # Bypass lifespan: it would reach Secret Manager and GitHub.
     app_module.app.router.lifespan_context = _noop_lifespan
     return TestClient(app_module.app)

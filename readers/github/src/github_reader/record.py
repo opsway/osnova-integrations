@@ -3,7 +3,12 @@
     {"delivery": "<X-GitHub-Delivery>", "event": "<X-GitHub-Event>",
      "received_at": "<ISO 8601>", "host": "github.com",
      "people": {login: {email?, name?}}, "ci": {…} | null,
+     "pulls": [{number, state, …}] | null,      a push to a feature branch only
+     "held_seconds": 120,                       a push that created a branch, held
+     "commits": [{id, message, url, author}] | null,   a pull request opened, only
      "payload": <the delivery's body, byte for byte>}
+
+`pulls`, `held_seconds` and `commits` are absent from every other record (pulls.py).
 
 The payload is spliced in as the bytes GitHub signed rather than parsed and dumped
 again, so what the connector reads is exactly what GitHub sent. No field is dropped
@@ -49,8 +54,9 @@ def logins_in(payload: Any) -> set[str]:
 
 
 def build(*, delivery: str, event: str, received_at: str, host: str, people: dict,
-          ci: dict | None, raw_payload: bytes) -> bytes:
-    """The record's bytes. `raw_payload` must already have parsed as JSON."""
+          ci: dict | None, raw_payload: bytes, **context: Any) -> bytes:
+    """The record's bytes. `raw_payload` must already have parsed as JSON. `context`: the
+    fields only some records carry (`pulls`, `held_seconds`, `commits`)."""
     head = json.dumps({"delivery": delivery, "event": event, "received_at": received_at,
-                       "host": host, "people": people, "ci": ci})
+                       "host": host, "people": people, "ci": ci, **context})
     return head[:-1].encode() + b', "payload": ' + raw_payload + b"}"

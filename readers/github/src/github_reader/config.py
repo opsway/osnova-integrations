@@ -64,6 +64,17 @@ class Settings(BaseSettings):
     # on the `content_encoding` attribute, as it does for the email reader's).
     gzip_over_bytes: int = 64_000
 
+    # A push that creates a branch waits this long before it is published, so a pull request
+    # opened on it meanwhile (Claude Code opens one seconds after pushing) is one event in
+    # Mind, not two (pulls.py, OSNOVA-90). 0: no hold. Longer catches more pull requests, and
+    # every new branch without one reaches Mind that much later.
+    push_hold_seconds: float = 120
+    # Branches whose pushes go as they always did: never held, never looked up (any case), as
+    # well as each repository's default branch. Comma-separated.
+    hold_except_branches: str = "main,master,stage,staging,live,production"
+    # Held pushes at most, per instance; past it a new branch's push is published at once.
+    held_max: int = 500
+
     log_level: str = "INFO"
 
     @property
@@ -73,6 +84,11 @@ class Settings(BaseSettings):
     @property
     def domains(self) -> tuple[str, ...]:
         return tuple(d.strip().lower() for d in self.org_domains.split(",") if d.strip())
+
+    @property
+    def excepted_branches(self) -> frozenset[str]:
+        return frozenset(b.strip().lower() for b in self.hold_except_branches.split(",")
+                         if b.strip())
 
     @property
     def fixed_emails(self) -> dict[str, str]:
