@@ -1,0 +1,8 @@
+# An org that sets run.allowedIngress must allow all ingress on the GitHub reader's project:
+# GitHub POSTs the webhook from the internet. The HMAC signature and the expected account are
+# its boundary. Apply with roles/orgpolicy.policyAdmin:
+#     gcloud org-policies set-policy policies/run-ingress-github-reader.yaml
+name: projects/example-github-reader/policies/run.allowedIngress
+spec:
+  rules:
+  - allowAll: true

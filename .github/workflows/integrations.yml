@@ -1,0 +1,38 @@
+# The readers, syncs and connector that feed OSNOVA's Mind: tests and ruff.
+#
+# They are what this repository is, so every pull request runs them.
+#
+# No credentials: every suite uses fakes and fixtures, never a live API.
+name: integrations
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - readers/google
+          - readers/github
+          - readers/orc
+          - sync/jira
+          - sync/grain
+          - connectors/osnova
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: ruff
+        working-directory: ${{ matrix.package }}
+        run: uv run --extra dev ruff check .
+      - name: pytest
+        working-directory: ${{ matrix.package }}
+        run: uv run --extra dev python -m pytest -q

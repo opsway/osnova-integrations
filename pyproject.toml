@@ -1,0 +1,7 @@
+# Workspace root. Not a package — the members are.
+#
+# Each reader and sync deploys independently (each Dockerfile copies only its own
+# directory); the workspace gives them one lock for local runs and CI.
+# connectors/osnova is its own project with its own lock.
+[tool.uv.workspace]
+members = ["readers/*", "sync/*"]

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Shared configuration for the OSNOVA connector's deploy scripts. Source, don't run.
+
+set -euo pipefail
+
+# The deployment's values (settings.example/osnova-connector.env, infra/settings.sh).
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh"
+load_settings osnova-connector PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
+  SUPPORT_INSTANCES
+
+# PROJECT: where it runs, beside the topics it reads.
+# REGION: EU, as every reader: the records carry EU employees' email and work.
+
+export SERVICE_NAME="${SERVICE_NAME:-osnova-connector}"
+export REPO_NAME="${REPO_NAME:-osnova-connector}"
+export IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO_NAME}/${SERVICE_NAME}"
+
+# Its own identity: it reads nothing in GCP but its secret; it holds no key.
+export RUNNER_SA="${RUNNER_SA:-osnova-connector}"
+export RUNNER_SA_EMAIL="${RUNNER_SA}@${PROJECT}.iam.gserviceaccount.com"
+# The identity Pub/Sub signs its pushes as (OIDC); the service checks it.
+export PUSH_SA="${PUSH_SA:-osnova-connector-pusher}"
+export PUSH_SA_EMAIL="${PUSH_SA}@${PROJECT}.iam.gserviceaccount.com"
+
+# The deployment's Mind token (mind_<sig>, no organization in it), in Secret Manager; an
+# operator adds its version (20_secret.sh).
+export TOKEN_SECRET="${TOKEN_SECRET:-osnova-mind-token}"
+
+# MIND_URL: OSNOVA's Mind ingest. Mind serves one organization, so the organization is in
+# neither the path nor the token.
+# INSTANCE: the organization's instance in uids (email:<instance>:<address>).
+
+# The topics it subscribes to (readers/google publishes message-ingested and calendar-ingested,
+# sync/jira publishes jira-changed, sync/grain publishes grain-ingested, readers/github publishes
+# github-ingested, readers/orc publishes orc-ingested).
+export EMAIL_TOPIC="${EMAIL_TOPIC:-message-ingested}"
+export JIRA_TOPIC="${JIRA_TOPIC:-jira-changed}"
+export EMAIL_SUB="${EMAIL_SUB:-message-ingested-osnova}"
+export JIRA_SUB="${JIRA_SUB:-jira-changed-osnova}"
+export EMAIL_DEAD="${EMAIL_DEAD:-message-ingested-osnova-dead}"
+export JIRA_DEAD="${JIRA_DEAD:-jira-changed-osnova-dead}"
+# Calendar changes and "starting soon". This connector is the topic's
+# only consumer since the graph's calendar lane was retired.
+export CALENDAR_TOPIC="${CALENDAR_TOPIC:-calendar-ingested}"
+export CALENDAR_SUB="${CALENDAR_SUB:-calendar-ingested-osnova}"
+export CALENDAR_DEAD="${CALENDAR_DEAD:-calendar-ingested-osnova-dead}"
+# Grain recordings: recorded, and Grain's notes (sync/grain publishes grain-ingested, repo
+# `grain-changed`, which carried transcripts for the graph's agents, is retired.
+export GRAIN_TOPIC="${GRAIN_TOPIC:-grain-ingested}"
+export GRAIN_SUB="${GRAIN_SUB:-grain-ingested-osnova}"
+export GRAIN_DEAD="${GRAIN_DEAD:-grain-ingested-osnova-dead}"
+# GitHub: every webhook delivery of the example-github-reader App (readers/github publishes
+# github-ingested). This connector decides what is news.
+export GITHUB_TOPIC="${GITHUB_TOPIC:-github-ingested}"
+export GITHUB_SUB="${GITHUB_SUB:-github-ingested-osnova}"
+export GITHUB_DEAD="${GITHUB_DEAD:-github-ingested-osnova-dead}"
+# ORC: each organization with a trial on OpsWay's AI key, and each org token close to expiry,
+# every hour (readers/orc publishes orc-ingested). This connector decides
+# what is news.
+export ORC_TOPIC="${ORC_TOPIC:-orc-ingested}"
+export ORC_SUB="${ORC_SUB:-orc-ingested-osnova}"
+export ORC_DEAD="${ORC_DEAD:-orc-ingested-osnova-dead}"
+# An org token a newer one on the same environment outlives: "low" sends its alerts at
+# low importance, "drop" sends none.
+export ORC_SUPERSEDED_TOKENS="${ORC_SUPERSEDED_TOKENS:-low}"
+# OSNOVA support tickets to each client's own Mind: a second push subscription on
+# jira-changed, with its own dead letters, so a client's Mind being down never holds up
+# jira-changed-osnova. Filtered to project SUPPORT_PROJECT's issues, comments and changes on
+# JIRA_SITE (by the `uid` attribute jira-sync publishes); the connector decides by the labels.
+export SUPPORT_SUB="${SUPPORT_SUB:-jira-changed-support}"
+export SUPPORT_DEAD="${SUPPORT_DEAD:-jira-changed-support-dead}"
+export SUPPORT_PROJECT="${SUPPORT_PROJECT:-OSNOVA}"
+# The clients, comma-separated, each <key>:<domain>:<secret>: the instance key (a ticket's label
+# is osnova-<key>), its OSNOVA's host, and the Secret Manager secret holding its Mind token
+# (20_secret.sh makes it, a person adds its value). Never INSTANCE: its own Mind has every issue
+# through jira-changed-osnova, and the service refuses to start with it here.
+# JIRA_SITE: the Jira site a cited key is minted on (jira:<site>:issue:<KEY>).
+# ORG_DOMAINS: the domains a commit author's address must be on to be a person by address.
+# Comma-separated. Both from the settings.
+
+# Each support client as "<key> <secret> <variable>": the variable is the one the service reads
+# its token from (src/osnova_connector/support.py, token_env).
+support_clients() {
+  local entry key domain secret
+  local -a entries
+  [[ -n "${SUPPORT_INSTANCES// /}" ]] || return 0
+  IFS=',' read -ra entries <<< "$SUPPORT_INSTANCES"
+  for entry in "${entries[@]}"; do
+    entry="${entry// /}"
+    [[ -n "$entry" ]] || continue
+    IFS=':' read -r key domain secret <<< "$entry"
+    echo "$key $secret SUPPORT_MIND_TOKEN_$(tr 'a-z-' 'A-Z_' <<< "$key")"
+  done
+}
+
+c_step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+c_ok() { printf '\033[32m  ok\033[0m   %s\n' "$*"; }
+c_err() { printf '\033[31m  err\033[0m  %s\n' "$*" >&2; }
+require_gcloud() {
+  gcloud auth print-access-token >/dev/null 2>&1 || { c_err "gcloud isn't signed in: run gcloud auth login"; exit 1; }
+}
+service_url() {
+  gcloud run services describe "$SERVICE_NAME" --project="$PROJECT" --region="$REGION" --format='value(status.url)'
+}

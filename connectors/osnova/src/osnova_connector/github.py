@@ -1,0 +1,500 @@
+"""readers/github's deliveries (`github-ingested`) as OSNOVA events.
+
+The reader publishes every webhook delivery as GitHub sent it, with `people` (login → work
+address and name) and, for a finished workflow run, `ci` (how the run before it ended, and the
+last green run). What is news is decided here:
+
+  push                one event per push of new commits to a branch: who, how many, their subjects
+  pull_request        opened, reopened, ready for review, review requested, assigned, merged, closed
+  pull_request_review submitted (a bare "commented" with no text is no news)
+  pull_request_review_comment, issue_comment
+                      a comment, created or edited, with its text
+  issues              opened, reopened, assigned, closed
+  workflow_run        a failure on the default branch or a pull request's branch, and the run that
+                      turns it green again; every failure of one red stretch is one Mind episode,
+                      named by the last green run before it
+  release             published
+  repository          created, deleted, archived, unarchived, renamed, transferred, made public
+                      or private
+
+and nothing else. Dropped as noise, a bot being an earlier decision's rule:
+
+  - a pull request, issue, review, release or repository change a bot sent, and any event on a
+    pull request a bot opened (Dependabot's, end to end); a comment a bot wrote
+  - a push a bot sent with only bots' commits in it; a colleague pushing an agent's commits is
+    news, and they are its pusher
+  - a push with no distinct commit, and a fork's push of more than 20 commits with none by
+    anyone of ours (an upstream sync)
+  - a run a bot started on a branch other than the default; a green run that ends nothing
+
+Uids are sync/github's (`github:<host>:repo:<node id>`, `…:commit:<sha>`,
+`…:account:<login>`); a pull request or issue is `github:<host>:pull|issue:<repo node id>#<n>`,
+by number, so a comment GitHub delivers as an issue comment meets its pull request. A person is
+`email:<instance>:<address>` when the reader knew their work address, or a commit's author
+address is on one of the organization's domains (mail, calendar and Grain name people so), else
+the account. A cited Jira key is `jira:<site>:issue:<KEY>`, so code meets
+its issue. Every event id is the fact's own (a sha, a review, a run attempt, a comment's last
+edit), so a redelivery is the same id and Mind keeps one.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+
+from .email import person_uid
+
+SUMMARY_MAX = 200_000
+TITLE_MAX = 300
+LABEL_MAX = 200
+# What a push lists, and what it refs, at most: a merge can bring hundreds.
+COMMITS_SHOWN = 30
+JIRA_KEYS_MAX = 10
+# More distinct commits than this in a fork's push, none by anyone of ours: an upstream sync.
+FORK_SYNC_MIN = 20
+# A branch name or team in an event id is cut to this, so the id stays short.
+ID_PART_MAX = 100
+
+PR_ACTIONS = ("opened", "reopened", "ready_for_review", "review_requested", "assigned", "closed")
+ISSUE_ACTIONS = ("opened", "reopened", "assigned", "closed")
+COMMENT_ACTIONS = ("created", "edited")
+REPO_ACTIONS = ("created", "deleted", "archived", "unarchived", "renamed", "transferred",
+                "publicized", "privatized")
+FAILED = ("failure", "timed_out", "startup_failure")
+
+# GitHub's own `[bot]`, a `-bot` suffix, and automation that follows no
+# convention. Conservative on purpose: a false positive hides a colleague's work.
+_BOT = re.compile(r"(\[bot\]|-bot)$", re.IGNORECASE)
+_AUTOMATION = {"copilot", "claude", "github-actions", "dependabot"}
+_NOREPLY = re.compile(r"^\d+\+(?P<login>[^@]+)@users\.noreply\.github\.com$", re.IGNORECASE)
+# An issue key as people cite it (OSNOVA-7, LMN2-118). Upper case only, and never one of the
+# standards a commit names with the same shape ("UTF-8", "SHA-256", "").
+_JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]{1,9})-([1-9]\d{0,5})\b")
+_NOT_JIRA = {"UTF", "SHA", "ISO", "RFC", "HTTP", "TLS", "SSL", "CVE", "GPT", "PEP", "ADR", "AES",
+             "RSA", "WCAG", "ECMA", "EN", "MD", "SHA1", "SHA256", "X509", "CWE", "GHSA", "PR"}
+
+
+def is_bot(login: str | None, kind: str | None = None, email: str | None = None) -> bool:
+    login = (login or "").strip()
+    if kind == "Bot" or _BOT.search(login) or login.lower() in _AUTOMATION:
+        return True
+    noreply = _NOREPLY.match((email or "").strip())
+    # The login inside {id}+{login}@users.noreply.github.com: what catches "Copilot Autofix".
+    return bool(noreply and (_BOT.search(noreply["login"])
+                             or noreply["login"].lower() in _AUTOMATION))
+
+
+def _bot_author(author: dict) -> bool:
+    """A commit's author is automation: by its login, its noreply address, or its name."""
+    return (is_bot(author.get("username"), email=author.get("email"))
+            or is_bot(author.get("name")))
+
+
+def _clip(text: str | None, n: int) -> str:
+    return (text or "").strip()[:n]
+
+
+def _subject(message: str | None) -> str:
+    return (message or "").strip().split("\n", 1)[0].strip()
+
+
+def _when(value) -> str | None:
+    """An ISO time, from GitHub's ISO strings or the epoch seconds a push payload uses."""
+    if isinstance(value, (int, float)) and value > 0:
+        return datetime.fromtimestamp(value, UTC).isoformat()
+    return value if isinstance(value, str) and value else None
+
+
+def jira_keys(*texts: str | None) -> list[str]:
+    seen: list[str] = []
+    for text in texts:
+        for prefix, number in _JIRA_KEY.findall(text or ""):
+            key = f"{prefix}-{number}"
+            if prefix not in _NOT_JIRA and key not in seen:
+                seen.append(key)
+    return seen[:JIRA_KEYS_MAX]
+
+
+class _Map:
+    """One delivery, with what every event of it needs."""
+
+    def __init__(self, record: dict, instance: str, jira_site: str, domains: tuple[str, ...]):
+        self.rec = record
+        self.p = record.get("payload") or {}
+        self.host = record.get("host") or "github.com"
+        self.people = {k.lower(): v for k, v in (record.get("people") or {}).items()}
+        self.instance = instance
+        self.jira_site = jira_site
+        self.domains = domains
+        self.repo = self.p.get("repository") or {}
+        self.full = self.repo.get("full_name") or ""
+        self.sender = self.p.get("sender") or {}
+
+    # -- uids and refs ------------------------------------------------------------------------
+
+    def repo_uid(self) -> str:
+        return f"github:{self.host}:repo:{self.repo['node_id']}"
+
+    def numbered_uid(self, kind: str, number) -> str:
+        return f"github:{self.host}:{kind}:{self.repo['node_id']}#{number}"
+
+    def repo_ref(self) -> dict:
+        return _ref(self.repo_uid(), self.full, self.repo.get("html_url"))
+
+    def jira_refs(self, *texts: str | None) -> list[dict]:
+        return [{"uid": f"jira:{self.jira_site}:issue:{k}"} for k in jira_keys(*texts)]
+
+    # -- people -------------------------------------------------------------------------------
+
+    def at_home(self, address: str | None) -> bool:
+        address = (address or "").strip().lower()
+        return any(address.endswith("@" + d) for d in self.domains)
+
+    def person(self, part: str, login: str | None = None, name: str | None = None,
+               email: str | None = None) -> dict | None:
+        """A person in the event, by work address when known, else by account."""
+        known = self.people.get((login or "").lower()) or {}
+        address = known.get("email") or (email.strip().lower() if self.at_home(email) else None)
+        name = known.get("name") or (name or "").strip() or login
+        if address:
+            uid = person_uid(self.instance, address)
+        elif login:
+            uid = f"github:{self.host}:account:{login.lower()}"
+        else:
+            return None
+        return {**({"name": name} if name else {}), **({"email": address} if address else {}),
+                "part": part, "uid": uid}
+
+    def user(self, part: str, user: dict | None) -> dict | None:
+        user = user or {}
+        return self.person(part, login=user.get("login")) if user.get("login") else None
+
+    def name_of(self, user: dict | None) -> str:
+        login = (user or {}).get("login") or ""
+        return (self.people.get(login.lower()) or {}).get("name") or login or "someone"
+
+    def from_bot(self) -> bool:
+        return is_bot(self.sender.get("login"), self.sender.get("type"))
+
+    def received(self) -> str:
+        return self.rec.get("received_at") or datetime.now(UTC).isoformat()
+
+
+def _ref(uid: str, label: str | None = None, url: str | None = None) -> dict:
+    label = (label or "").strip()
+    return {"uid": uid, **({"label": label[:LABEL_MAX]} if label else {}),
+            **({"url": url} if url else {})}
+
+
+def _people(*people: dict | None) -> list[dict]:
+    """Each person once, in their first part."""
+    out: dict[str, dict] = {}
+    for p in people:
+        if p and p["uid"] not in out:
+            out[p["uid"]] = p
+    return list(out.values())
+
+
+def _event(m: _Map, id_: str, t: str | None, type_: str, title: str, summary: str,
+           refs: list[dict], people: list[dict], **extra) -> dict:
+    return {
+        "id": id_,
+        "t": t or m.received(),
+        "source": "github",
+        "type": type_,
+        "title": title[:TITLE_MAX],
+        "summary": summary[:SUMMARY_MAX],
+        "refs": list({r["uid"]: r for r in refs}.values()),
+        "people": people,
+        **extra,
+    }
+
+
+# -- events --------------------------------------------------------------------------------
+
+
+def _push(m: _Map) -> dict | None:
+    p = m.p
+    ref = p.get("ref") or ""
+    if not ref.startswith("refs/heads/") or p.get("deleted"):
+        return None
+    branch = ref.removeprefix("refs/heads/")
+    commits = [c for c in p.get("commits") or [] if c.get("distinct", True)]
+    if not commits:
+        return None
+    by_people = [a for a in (c.get("author") or {} for c in commits) if not _bot_author(a)]
+    if m.from_bot() and not by_people:
+        # A bot pushing its own commits (Dependabot's branches). A colleague pushing an
+        # agent's commits is kept: the pusher is the record of who ran it (sync/github G13).
+        return None
+    authors = [m.person("author", login=a.get("username"), name=a.get("name"),
+                        email=a.get("email")) for a in by_people]
+    if (m.repo.get("fork") and len(commits) > FORK_SYNC_MIN
+            and not any(a and a["uid"].startswith("email:") for a in authors)):
+        # A fork pulling its upstream: a bulk of other companies' history, nobody of ours in
+        # it. A fork is not filtered for being one: opsway/acme holds a client's real work,
+        # some of it by people the directory can't name.
+        return None
+    names = list(dict.fromkeys((c.get("author") or {}).get("name") or "?" for c in commits))
+    n = len(commits)
+    title = f"{m.full}: {n} commit{'s' if n != 1 else ''} to {branch} by {', '.join(names[:3])}"
+    if len(names) > 3:
+        title += f" and {len(names) - 3} more"
+    if n == 1:
+        title += f": {_subject(commits[0].get('message'))}"
+    lines = [f"- {_subject(c.get('message'))} ({c.get('id', '')[:7]}, "
+             f"{(c.get('author') or {}).get('name') or '?'})" for c in commits[:COMMITS_SHOWN]]
+    if n > COMMITS_SHOWN:
+        lines.append(f"- … and {n - COMMITS_SHOWN} more")
+    if p.get("compare"):
+        lines += ["", f"Compare: {p['compare']}"]
+    refs = [m.repo_ref()] + [
+        _ref(f"github:{m.host}:commit:{c['id'].lower()}", _subject(c.get("message")), c.get("url"))
+        for c in commits[:COMMITS_SHOWN] if c.get("id")]
+    refs += m.jira_refs(branch, *(c.get("message") for c in commits))
+    pusher = p.get("pusher") or {}
+    return _event(
+        m, f"{m.repo_uid()}:push:{branch[:ID_PART_MAX]}:{p.get('after', '')}",
+        _when(m.repo.get("pushed_at")), "push", title, "\n".join(lines), refs,
+        _people(*authors, m.person("by", login=m.sender.get("login") or pusher.get("name"),
+                                   email=pusher.get("email"))))
+
+
+def _pull_ref(m: _Map, pr: dict) -> dict:
+    return _ref(m.numbered_uid("pull", pr["number"]),
+                f"{m.full}#{pr['number']} {_clip(pr.get('title'), LABEL_MAX)}", pr.get("html_url"))
+
+
+def _pull_request(m: _Map) -> dict | None:
+    action, pr = m.p.get("action"), m.p.get("pull_request") or {}
+    if action not in PR_ACTIONS or not pr.get("number") or m.from_bot():
+        return None
+    if is_bot((pr.get("user") or {}).get("login"), (pr.get("user") or {}).get("type")):
+        return None
+    kind = "merged" if action == "closed" and pr.get("merged") else action
+    by = m.name_of(m.sender)
+    target = m.p.get("requested_reviewer") or m.p.get("assignee")
+    team = (m.p.get("requested_team") or {}).get("name")
+    head, base = (pr.get("head") or {}).get("ref", "?"), (pr.get("base") or {}).get("ref", "?")
+    verb = {
+        "opened": f"opened by {by}" + (" (draft)" if pr.get("draft") else ""),
+        "reopened": f"reopened by {by}",
+        "ready_for_review": f"ready for review ({by})",
+        "review_requested": f"review requested from {team or m.name_of(target)} by {by}",
+        "assigned": f"assigned to {m.name_of(target)} by {by}",
+        "merged": f"merged into {base} by {by}",
+        "closed": f"closed without merging by {by}",
+    }[kind]
+    facts = [
+        f"Branch: {head} → {base}",
+        f"Changes: +{pr['additions']} −{pr['deletions']} in {pr['changed_files']} files"
+        if pr.get("changed_files") is not None and pr.get("additions") is not None else "",
+        f"Link: {pr.get('html_url')}" if pr.get("html_url") else "",
+    ]
+    body = (pr.get("body") or "").strip() if kind in ("opened", "ready_for_review") else ""
+    summary = "\n".join(f for f in facts if f) + (f"\n\n{body}" if body else "")
+    who = ((target or {}).get("login") or (m.p.get("requested_team") or {}).get("slug")
+           or "-")[:ID_PART_MAX]
+    return _event(
+        m, f"{m.numbered_uid('pull', pr['number'])}:{kind}:{who}:{pr.get('updated_at', '')}",
+        pr.get("merged_at") if kind == "merged" else pr.get("updated_at"),
+        f"pr.{kind}", f"{m.full}#{pr['number']} {_clip(pr.get('title'), 200)}: {verb}", summary,
+        [_pull_ref(m, pr), m.repo_ref(),
+         *m.jira_refs(pr.get("title"), (pr.get("head") or {}).get("ref"), pr.get("body"))],
+        _people(m.user("author", pr.get("user")), m.user("by", m.sender),
+                m.user("reviewer" if kind == "review_requested" else "assignee", target)))
+
+
+def _review(m: _Map) -> dict | None:
+    review, pr = m.p.get("review") or {}, m.p.get("pull_request") or {}
+    if m.p.get("action") != "submitted" or not pr.get("number") or m.from_bot():
+        return None
+    state = (review.get("state") or "").lower()
+    body = (review.get("body") or "").strip()
+    if state == "commented" and not body:
+        # The wrapper GitHub makes around line comments: each comment is its own event.
+        return None
+    said = {"approved": "approved", "changes_requested": "changes requested"}.get(state, "reviewed")
+    return _event(
+        m, f"github:{m.host}:review:{review.get('node_id') or review.get('id')}:{state}",
+        review.get("submitted_at"), "pr.review",
+        f"{m.full}#{pr['number']} {_clip(pr.get('title'), 200)}: "
+        f"{said} by {m.name_of(review.get('user'))}",
+        body or said.capitalize() + ".",
+        [_pull_ref(m, pr), m.repo_ref()],
+        _people(m.user("by", review.get("user")), m.user("author", pr.get("user"))),
+    )
+
+
+def _comment(m: _Map) -> dict | None:
+    action, c = m.p.get("action"), m.p.get("comment") or {}
+    if action not in COMMENT_ACTIONS or not (c.get("body") or "").strip() or m.from_bot():
+        return None
+    if is_bot((c.get("user") or {}).get("login"), (c.get("user") or {}).get("type")):
+        return None
+    on_pull = m.rec.get("event") == "pull_request_review_comment"
+    item = m.p.get("pull_request") if on_pull else m.p.get("issue")
+    if not item or not item.get("number"):
+        return None
+    kind = "pull" if on_pull or item.get("pull_request") else "issue"
+    target = _ref(m.numbered_uid(kind, item["number"]),
+                  f"{m.full}#{item['number']} {_clip(item.get('title'), LABEL_MAX)}",
+                  item.get("html_url"))
+    edited = action == "edited"
+    where = f"On {c['path']}:\n" if c.get("path") else ""
+    what = "review comment" if on_pull else "comment"
+    return _event(
+        m, f"github:{m.host}:comment:{c.get('node_id') or c.get('id')}:{c.get('updated_at', '')}",
+        c.get("updated_at"), "comment.edited" if edited else "comment",
+        f"{m.full}#{item['number']}: {what}{' edited' if edited else ''} "
+        f"by {m.name_of(c.get('user'))}",
+        where + c["body"].strip(),
+        [_ref(f"github:{m.host}:comment:{c.get('node_id') or c.get('id')}", url=c.get("html_url")),
+         target, m.repo_ref(), *m.jira_refs(c.get("body"))],
+        _people(m.user("by", c.get("user")), m.user("author", item.get("user"))),
+    )
+
+
+def _issue(m: _Map) -> dict | None:
+    action, issue = m.p.get("action"), m.p.get("issue") or {}
+    if action not in ISSUE_ACTIONS or not issue.get("number") or m.from_bot():
+        return None
+    by, target = m.name_of(m.sender), m.p.get("assignee")
+    verb = {"opened": f"opened by {by}", "reopened": f"reopened by {by}",
+            "assigned": f"assigned to {m.name_of(target)} by {by}",
+            "closed": f"closed by {by}" + (f" ({issue['state_reason']})"
+                                           if issue.get("state_reason") else "")}[action]
+    body = (issue.get("body") or "").strip() if action == "opened" else ""
+    summary = f"Link: {issue.get('html_url')}" + (f"\n\n{body}" if body else "")
+    return _event(
+        m, f"{m.numbered_uid('issue', issue['number'])}:{action}:"
+           f"{(target or {}).get('login') or '-'}:{issue.get('updated_at', '')}",
+        issue.get("updated_at"), f"issue.{action}",
+        f"{m.full}#{issue['number']} {_clip(issue.get('title'), 200)}: {verb}", summary,
+        [_ref(m.numbered_uid("issue", issue["number"]),
+              f"{m.full}#{issue['number']} {_clip(issue.get('title'), LABEL_MAX)}",
+              issue.get("html_url")),
+         m.repo_ref(), *m.jira_refs(issue.get("title"), issue.get("body"))],
+        _people(m.user("author", issue.get("user")), m.user("by", m.sender),
+                m.user("assignee", target)),
+    )
+
+
+def _workflow_run(m: _Map) -> dict | None:
+    run = m.p.get("workflow_run") or {}
+    if m.p.get("action") != "completed" or not run.get("id"):
+        return None
+    branch = run.get("head_branch") or ""
+    pulls = [p for p in run.get("pull_requests") or [] if p.get("number")]
+    on_default = branch and branch == m.repo.get("default_branch")
+    if not on_default and not pulls:
+        return None
+    actor = run.get("triggering_actor") or run.get("actor") or {}
+    if not on_default and is_bot(actor.get("login"), actor.get("type")):
+        return None  # a bot's own branch (Dependabot's) going red is the bot's business
+    ci = m.rec.get("ci") or {}
+    conclusion = run.get("conclusion")
+    name = run.get("name") or "a workflow"
+    workflow_uid = f"github:{m.host}:workflow:{run.get('workflow_id')}"
+    head = run.get("head_commit") or {}
+    subject = _subject(head.get("message"))
+    extra: dict = {}
+    if conclusion in FAILED:
+        kind = "ci.failed"
+        how = {"timed_out": "timed out", "startup_failure": "failed to start"}.get(conclusion,
+                                                                                    "failed")
+        title = f"{m.full}: {name} {how} on {branch}" + (f" ({subject})" if subject else "")
+        # One red stretch, one episode: named by the last green run before it.
+        since = ci.get("last_success_id") or ("long-ago" if ci.get("window_exhausted") else
+                                               "unknown")
+        extra["episode"] = f"{workflow_uid}@{branch}:after:{since}"[:200]
+    elif conclusion == "success" and ci.get("previous_conclusion") in FAILED:
+        kind = "ci.recovered"
+        title = f"{m.full}: {name} is green again on {branch}" + (f" ({subject})" if subject
+                                                                   else "")
+    else:
+        return None
+    lines = [
+        f"Run: {run.get('html_url')}" if run.get("html_url") else "",
+        f"Commit: {(run.get('head_sha') or '')[:7]} {subject}".rstrip(),
+        f"Triggered by: {m.name_of(actor)} ({run.get('event')})",
+        f"Attempt: {run['run_attempt']}" if (run.get("run_attempt") or 1) > 1 else "",
+        f"Pull requests: {', '.join('#' + str(p['number']) for p in pulls)}" if pulls else "",
+    ]
+    refs = [_ref(workflow_uid, f"{m.full} · {name}"), m.repo_ref(),
+            _ref(f"github:{m.host}:run:{run['id']}", url=run.get("html_url"))]
+    if run.get("head_sha"):
+        refs.append(_ref(f"github:{m.host}:commit:{run['head_sha'].lower()}", subject))
+    refs += [{"uid": m.numbered_uid("pull", p["number"])} for p in pulls]
+    refs += m.jira_refs(branch, head.get("message"))
+    author = head.get("author") or {}
+    return _event(
+        m, f"github:{m.host}:run:{run['id']}:{run.get('run_attempt') or 1}:{conclusion}",
+        run.get("updated_at"), kind, title, "\n".join(x for x in lines if x), refs,
+        _people(m.user("by", actor),
+                m.person("author", name=author.get("name"), email=author.get("email"))),
+        **extra,
+    )
+
+
+def _release(m: _Map) -> dict | None:
+    rel = m.p.get("release") or {}
+    if m.p.get("action") != "published" or not rel.get("node_id") or m.from_bot():
+        return None
+    name = (rel.get("name") or "").strip() or rel.get("tag_name") or "a release"
+    return _event(
+        m, f"github:{m.host}:release:{rel['node_id']}:published", rel.get("published_at"),
+        "release",
+        f"{m.full}: released {name}" + (" (pre-release)" if rel.get("prerelease") else ""),
+        f"Tag: {rel.get('tag_name')}\nLink: {rel.get('html_url')}"
+        + (f"\n\n{rel['body'].strip()}" if (rel.get("body") or "").strip() else ""),
+        [_ref(f"github:{m.host}:release:{rel['node_id']}", name, rel.get("html_url")),
+         m.repo_ref()],
+        _people(m.user("by", rel.get("author"))),
+    )
+
+
+def _repository(m: _Map) -> dict | None:
+    action = m.p.get("action")
+    if action not in REPO_ACTIONS or not m.repo.get("node_id") or m.from_bot():
+        return None
+    by = m.name_of(m.sender)
+    old = (((m.p.get("changes") or {}).get("repository") or {}).get("name") or {}).get("from")
+    verb = {"created": "created", "deleted": "deleted", "archived": "archived",
+            "unarchived": "unarchived", "renamed": f"renamed from {old or '?'}",
+            "transferred": "transferred here", "publicized": "made public",
+            "privatized": "made private"}[action]
+    facts = [(m.repo.get("description") or "").strip(),
+             "Private" if m.repo.get("private") else "Public",
+             f"Fork of {(m.repo.get('parent') or {}).get('full_name')}"
+             if m.repo.get("fork") and m.repo.get("parent") else "",
+             f"Link: {m.repo.get('html_url')}" if m.repo.get("html_url") else ""]
+    return _event(
+        m, f"{m.repo_uid()}:{action}:{m.repo.get('updated_at') or m.rec.get('delivery', '')}",
+        m.repo.get("updated_at") if action != "deleted" else None, f"repo.{action}",
+        f"{m.full}: {verb} by {by}", "\n".join(f for f in facts if f), [m.repo_ref()],
+        _people(m.user("by", m.sender)),
+    )
+
+
+MAPPERS = {
+    "push": _push,
+    "pull_request": _pull_request,
+    "pull_request_review": _review,
+    "pull_request_review_comment": _comment,
+    "issue_comment": _comment,
+    "issues": _issue,
+    "workflow_run": _workflow_run,
+    "release": _release,
+    "repository": _repository,
+}
+
+
+def to_event(record: dict, instance: str, jira_site: str, domains: tuple[str, ...]) -> dict | None:
+    """One delivery as an event, or None when it is no news."""
+    mapper = MAPPERS.get(record.get("event") or "")
+    payload = record.get("payload")
+    if not mapper or not isinstance(payload, dict) or not (payload.get("repository") or {}).get(
+            "node_id"):
+        return None
+    return mapper(_Map(record, instance, jira_site, domains))

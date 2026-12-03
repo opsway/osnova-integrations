@@ -1,0 +1,45 @@
+[project]
+name = "grain-sync"
+version = "0.1.0"
+description = "Grain sync: lists Grain recordings and publishes what changed (summary and action items, never the transcript) on grain-ingested for OSNOVA's Mind."
+requires-python = ">=3.12"
+
+dependencies = [
+    "httpx>=0.27",
+    "google-cloud-pubsub>=2.23",
+    # The grain-ingested stream's memory of what it published (stream.py): digests only.
+    "google-cloud-firestore>=2.19",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "structlog>=24.4",
+    "tenacity>=9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "respx>=0.21",
+    "ruff>=0.7",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/grain_sync"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# So the suite runs without installing the package first, as in sync/github.
+pythonpath = ["src"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
