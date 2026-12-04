@@ -1,4 +1,5 @@
-"""Settings, from the job's environment (deploy/40_deploy.sh sets them).
+"""Settings, from the job's environment (deploy/40_deploy.sh sets them for orc-reader,
+deploy/60_task_deploy.sh for orc-task-reader).
 
 **`ORC_INSTANCE` is identity, not configuration.** It is in the uid of every organization this
 reader names (`orc:<instance>:org:<uuid>`, the uid sync/orc minted), so it defaults to the host of
@@ -32,6 +33,16 @@ class Settings(BaseSettings):
     topic_project_id: str = ""
     ingested_topic: str = "orc-ingested"
 
+    # --- the task job (orc-task-reader) ---
+    # Where it stands in ORC's task events feed (cursor.py): one object in a bucket of the job's
+    # own project. A bucket name is global, so it has no default: the deploy sets it from its
+    # settings. Empty, only a dry run may go on, and it keeps its cursor in memory.
+    task_state_bucket: str = ""
+    task_state_object: str = "orc-task-reader/cursor.json"
+    # Pages a run reads at most, and the events per page (ORC caps it at 500).
+    task_pages: int = 10
+    task_limit: int = 100
+
     # --- behaviour ---
     # Inert by default: a dry run reads ORC and reports what it would publish.
     dry_run: bool = True
@@ -44,6 +55,29 @@ class Settings(BaseSettings):
         if not v.startswith(("http://", "https://")):
             raise ValueError("ORC_BASE_URL must include the scheme")
         return v
+
+    @field_validator("task_pages")
+    @classmethod
+    def _pages(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("TASK_PAGES must be 1 or more")
+        return v
+
+    @field_validator("task_limit")
+    @classmethod
+    def _limit(cls, v: int) -> int:
+        # ORC cuts a larger limit to its maximum, and a page is full when it holds `limit` rows:
+        # above it, every full page would read as short and the rest would wait a minute.
+        if not 1 <= v <= 500:
+            raise ValueError("TASK_LIMIT must be 1 to 500 (ORC's maximum)")
+        return v
+
+    @property
+    def task_dry_run_object(self) -> str:
+        """A dry run's cursor: its own object, so a dry run never moves the live cursor, and
+        flipping to publishing starts at `head` rather than where the dry runs got to."""
+        stem, dot, ext = self.task_state_object.rpartition(".")
+        return f"{stem}.dry-run.{ext}" if dot else f"{self.task_state_object}.dry-run"
 
     @field_validator("orc_token")
     @classmethod

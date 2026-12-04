@@ -28,7 +28,7 @@ delivered by push only, to the connector, which turns records into Mind events.
 |---|---|---|
 | [`readers/google`](readers/google/README.md) | Gmail and Calendar, through domain-wide delegation | Cloud Run service |
 | [`readers/github`](readers/github/README.md) | A GitHub App's webhook | Cloud Run service |
-| [`readers/orc`](readers/orc/README.md) | ORC's trials, org tokens and expiry register | Cloud Run job |
+| [`readers/orc`](readers/orc/README.md) | ORC's trials, org tokens and expiry register; task rooms that answered | Cloud Run jobs (hourly, and every minute) |
 | [`sync/jira`](sync/jira/README.md) | Jira projects, issues, comments; diffs against its own state | Cloud Run job |
 | [`sync/grain`](sync/grain/README.md) | Grain recordings: summary and action items, never the transcript | Cloud Run job |
 | [`connectors/osnova`](connectors/osnova/README.md) | Turns the streams into Mind events; support tickets into the client's own Mind | Cloud Run service |

@@ -15,8 +15,11 @@ retry gcloud pubsub topics add-iam-policy-binding "$INGESTED_TOPIC" --project="$
   --quiet >/dev/null
 c_ok "${READER_SA} may publish to ${INGESTED_TOPIC}, and only publish"
 
-# A day: every run republishes the state it reads, so an older message is only an older copy.
-# What it holds: organization names, ORC's spend figures and trial dates; no person, no secret.
+# A day: the hourly job republishes the state it reads, so an older message is only an older
+# copy; the task job's rows are news within minutes or not at all.
+# What it holds: organization names, ORC's spend figures and trial dates, and, from the task job,
+# task rooms' ids, environments and the address of each room's creator; no message text, no
+# secret.
 gcloud pubsub topics update "$INGESTED_TOPIC" --project="$TOPIC_PROJECT" \
   --message-retention-duration=1d >/dev/null 2>&1 \
   && c_ok "retention: 1 day" || c_warn "could not set retention on ${INGESTED_TOPIC}"

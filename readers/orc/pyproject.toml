@@ -1,12 +1,14 @@
 [project]
 name = "orc-reader"
 version = "0.1.0"
-description = "ORC reader: polls ORC's AI usage and org-token expiry reports and publishes trials on OpsWay's AI key and org tokens close to expiry on orc-ingested for OSNOVA's Mind."
+description = "ORC reader: polls ORC's admin reports (trials on OpsWay's AI key, org tokens close to expiry, ORC's expiry register) and its task events feed, and publishes them on orc-ingested for OSNOVA's Mind."
 requires-python = ">=3.12"
 
 dependencies = [
     "httpx>=0.27",
     "google-cloud-pubsub>=2.23",
+    # orc-task-reader's cursor (cursor.py), as sync/jira keeps its state.
+    "google-cloud-storage>=2.18",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "structlog>=24.4",

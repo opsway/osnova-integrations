@@ -6,7 +6,7 @@ set -euo pipefail
 # The deployment's values (settings.example/osnova-connector.env, infra/settings.sh).
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh"
 load_settings osnova-connector PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
-  SUPPORT_INSTANCES
+  SUPPORT_INSTANCES ORC_TASK_CLIENTS
 
 # PROJECT: where it runs, beside the topics it reads.
 # REGION: EU, as every reader: the records carry EU employees' email and work.
@@ -55,7 +55,7 @@ export GITHUB_TOPIC="${GITHUB_TOPIC:-github-ingested}"
 export GITHUB_SUB="${GITHUB_SUB:-github-ingested-osnova}"
 export GITHUB_DEAD="${GITHUB_DEAD:-github-ingested-osnova-dead}"
 # ORC: each organization with a trial on OpsWay's AI key, and each org token close to expiry,
-# every hour (readers/orc publishes orc-ingested). This connector decides
+# every hour, and each task room's ended turn, every minute (readers/orc publishes orc-ingested). This connector decides
 # what is news.
 export ORC_TOPIC="${ORC_TOPIC:-orc-ingested}"
 export ORC_SUB="${ORC_SUB:-orc-ingested-osnova}"
@@ -63,6 +63,10 @@ export ORC_DEAD="${ORC_DEAD:-orc-ingested-osnova-dead}"
 # An org token a newer one on the same environment outlives: "low" sends its alerts at
 # low importance, "drop" sends none.
 export ORC_SUPERSEDED_TOKENS="${ORC_SUPERSEDED_TOKENS:-low}"
+# ORC task rooms that answered (readers/orc's orc-task-reader, every minute): ORC_TASK_CLIENTS,
+# from the settings, the OAuth client names whose rooms ask their creator, comma-separated
+# (OSNOVA core's own client); and the importance the event is sent with.
+export ORC_TASK_IMPORTANCE="${ORC_TASK_IMPORTANCE:-5}"
 # OSNOVA support tickets to each client's own Mind: a second push subscription on
 # jira-changed, with its own dead letters, so a client's Mind being down never holds up
 # jira-changed-osnova. Filtered to project SUPPORT_PROJECT's issues, comments and changes on
