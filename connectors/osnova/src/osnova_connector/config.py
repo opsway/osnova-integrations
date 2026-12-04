@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import support
+from . import orc, support
 
 
 class Settings(BaseSettings):
@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     # on the same environment outlives (`newer_token`), which has probably been rotated already.
     # "low": sent with a low importance (`orc.SUPERSEDED_IMPORTANCE`); "drop": not sent at all.
     orc_superseded_tokens: Literal["low", "drop"] = "low"
+    # ORC task rooms that answered (orc.py, "A task room answered"): the OAuth client names whose
+    # rooms ask their creator, comma-separated (the deploy sets it from its settings; the default
+    # is OSNOVA core's own client, for a local run), and the
+    # importance the event is sent with, so Mind spends no model call scoring it (a direct ask
+    # does not depend on it).
+    orc_task_clients: str = orc.TASK_CLIENTS_DEFAULT
+    orc_task_importance: int = orc.TASK_IMPORTANCE_DEFAULT
     # OSNOVA support tickets to the client's own Mind (support.py): the clients,
     # each `<key>:<domain>:<secret>`, comma-separated, and the Jira project the tickets are in
     # (on `jira_site`). Each client's token is its own variable, `SUPPORT_MIND_TOKEN_<KEY>`.
@@ -48,6 +55,10 @@ class Settings(BaseSettings):
         return tuple(d.strip().lower() for d in self.org_domains.split(",") if d.strip())
 
     @property
+    def task_clients(self) -> tuple[str, ...]:
+        return tuple(c.strip() for c in self.orc_task_clients.split(",") if c.strip())
+
+    @property
     def support_clients(self) -> dict[str, support.Client]:
         return support.parse(self.support_instances, self.instance)
 
@@ -56,6 +67,14 @@ class Settings(BaseSettings):
         # A wrong list stops the service at start, not at the first push.
         support.parse(self.support_instances, self.instance)
         return self
+
+    @field_validator("orc_task_importance")
+    @classmethod
+    def _importance(cls, value: int) -> int:
+        # Mind's importance runs 0-10.
+        if not 0 <= value <= 10:
+            raise ValueError("ORC_TASK_IMPORTANCE must be 0 to 10")
+        return value
 
     @field_validator("mind_token")
     @classmethod

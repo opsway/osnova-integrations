@@ -130,3 +130,39 @@ def expiry_report(*items: dict[str, Any], needs_attention: int | None = None) ->
             "today": "2027-06-18",
             "needs_attention": attention if needs_attention is None else needs_attention,
             "items": list(items)}
+
+
+# One row of ORC's task events feed as `GET /api/admin/task-events` returns it (ADR-126; the
+# route's `TaskEventRow`). Every field, none added.
+ROOM = "!AbCdEfGhIjKlMn:matrix.orc.example.com"
+TURN = "5d1c0f3e-8a7b-4c6d-9e2f-1a3b5c7d9e0f"
+TASK_EVENT: dict[str, Any] = {
+    "id": 101,
+    "created_at": "2026-12-04T10:15:30.000Z",
+    "outcome": "completed",
+    "turn_id": TURN,
+    "trigger": "message",
+    "room": {"id": ROOM, "jira_issue_key": "NEX-42"},
+    "environment": {"id": ENV, "name": "Nexorium/Staging", "organization_id": ORG,
+                    "organization": "Nexorium"},
+    "creator": {"email": "anna@example.com", "directory_id": "dir-anna"},
+    "origin": {"client_id": "client-bob", "client_name": "Bob — personal business assistant"},
+}
+
+
+def task_event(id: int = 101, **over: Any) -> dict[str, Any]:
+    """`TASK_EVENT` with another id, and top-level keys or `section.key` paths replaced."""
+    out = copy.deepcopy(TASK_EVENT)
+    out["id"] = id
+    out["turn_id"] = f"5d1c0f3e-8a7b-4c6d-9e2f-{id:012d}"
+    for key, value in over.items():
+        if "__" in key:
+            section, field = key.split("__", 1)
+            out[section][field] = value
+        else:
+            out[key] = value
+    return out
+
+
+def task_page(*events: dict[str, Any], next_after: int, head: int) -> dict[str, Any]:
+    return {"ok": True, "events": list(events), "next_after": next_after, "head": head}

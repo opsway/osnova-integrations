@@ -15,6 +15,7 @@ c_step "tests before build"
 # above the tests' own. A deploy script must not be able to change a test's outcome.
 ( cd "$ROOT" && env -u ORC_TOKEN -u ORC_BASE_URL -u ORC_INSTANCE -u OSNOVA_INSTANCE -u TOPIC_PROJECT_ID \
     -u INGESTED_TOPIC -u DRY_RUN -u LOG_LEVEL \
+    -u TASK_STATE_BUCKET -u TASK_STATE_OBJECT -u TASK_PAGES -u TASK_LIMIT \
     uv run --extra dev python -m pytest -q ) || { c_err "tests failed — not building"; exit 1; }
 c_ok "suite green"
 
