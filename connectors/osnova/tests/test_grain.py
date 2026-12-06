@@ -154,7 +154,7 @@ class TestMapping:
         assert set(e) == {"id", "t", "source", "type", "title", "summary", "people", "refs"}
 
     def test_a_sensitive_recording_goes_and_says_so(self):
-        """Keep all recordings; Mind screens, weighing Grain's flag."""
+        """Keep all recordings; the summary carries Grain's flag."""
         e = grain.to_event(
             rec(sensitivity="sensitive",
                 sensitivity_rules=["Complaints & Misconduct", "Material Financials"]),

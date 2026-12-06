@@ -59,8 +59,9 @@ times, participants' names and addresses (internal and external — clients,
 candidates, vendors), the recording link, and Grain's AI summary and action
 items, which paraphrase what was said. Not the transcript. Restricted recordings
 never leave the sync. Recordings Grain classifies `sensitive` are sent, flagged
-with the names of the rules that matched; Mind screens every event against the
-organization's privacy list. The DPIA, the staff notice and the third-party
+with the names of the rules that matched; Mind has no privacy screen: it keeps up
+to 1,500 characters of every event it is sent (the text, else its summary),
+readable across the organization. The DPIA, the staff notice and the third-party
 notice must say so.
 
 ## Configuration

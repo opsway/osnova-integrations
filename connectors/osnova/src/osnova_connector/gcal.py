@@ -13,7 +13,9 @@ Each becomes one event:
            meeting meets its attendees' mail
 
 Private/confidential events and availability blocks never leave the reader; they are refused here
-too, as the email mapping refuses a Private thread. No screening otherwise: Mind screens.
+too, as the email mapping refuses a Private thread. Mind has no privacy
+screen: it keeps up to 1,500 characters of every event it is sent (the text, else its summary),
+readable across the organization.
 
 The reader publishes every fact change, because the graph subscribes to the same topic;
 each consumer drops what it has no use for. Mind gets exactly the six

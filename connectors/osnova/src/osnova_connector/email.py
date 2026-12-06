@@ -2,7 +2,9 @@
 
 One id per email in every mailbox
 (`email:<Message-ID>`), noise skipped without a model, a thread labelled Private never sent.
-No privacy screen here: OSNOVA's Mind screens every event before it is perceived.
+No privacy screen anywhere: Mind keeps up to 1,500 characters of every event it is sent (the
+text, else its summary), readable across the organization; what must stay private is never sent
+(a thread labelled Private).
 """
 
 from __future__ import annotations
