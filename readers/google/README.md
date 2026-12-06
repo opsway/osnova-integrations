@@ -106,7 +106,8 @@ times, attendee addresses, names and RSVPs (internal and external — clients,
 candidates, vendors), locations, video links and agenda text, and it reaches
 OSNOVA's Mind through osnova-connector. Private/confidential events and
 availability blocks are filtered in the reader and again in the connector; Mind
-screens everything else against the organization's privacy list. The DPIA, the
+has no privacy screen: it keeps up to 1,500 characters of every other event (the
+text, else its summary), readable across the organization. The DPIA, the
 staff notice and the third-party notice must say so before `CALENDAR_ENABLED`
 is deployed as `true` (the default in `deploy/env.sh`).
 

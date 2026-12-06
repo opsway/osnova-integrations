@@ -1,7 +1,7 @@
 [project]
 name = "osnova-connector"
 version = "0.1.0"
-description = "OpsWay's records into OSNOVA's Mind: Pub/Sub pushes (email, Jira, calendar, Grain, GitHub, ORC) mapped to OSNOVA events. No screening here: the platform screens."
+description = "OpsWay's records into OSNOVA's Mind: Pub/Sub pushes (email, Jira, calendar, Grain, GitHub, ORC) mapped to OSNOVA events. Mind has no privacy screen: what must stay private is never sent."
 requires-python = ">=3.12"
 
 dependencies = [
