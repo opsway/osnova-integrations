@@ -31,8 +31,10 @@ name) is an event of its own, `action.assigned`:
   refs     the meeting's
 
 Never the transcript: the record carries none. Every recording goes, including those Grain
-classifies `sensitive`: the event says so, with the names of the rules that matched, and Mind's
-own privacy screen decides. No screening here.
+classifies `sensitive`: the event says so, with the names of the rules that matched. Mind has no
+privacy screen: it keeps up to 1,500 characters of every event it is sent (the text, else its
+summary), readable across the organization; what must stay private is never sent (a restricted
+recording).
 """
 
 from __future__ import annotations
