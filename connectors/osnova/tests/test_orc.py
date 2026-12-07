@@ -589,3 +589,191 @@ class TestExpiryPush:
         assert await handle("orc", push(item()), S) == (204, "ingested")
         sent = json.loads(route.calls[0].request.content)["events"][0]
         assert sent["type"] == orc.EXPIRY_DUE_TYPE and seen == {f"{ITEM_ID}:in:{WARN_DAYS}"}
+
+
+# --- Task rooms that answered ------------------------------------------------------------
+
+ROOM = "!AbCdEfGhIjKlMn:matrix.orc.example.com"
+ROOM_UID = "orc:orc.example.com:task:AbCdEfGhIjKlMn_matrix.orc.example.com"
+TURN = "5d1c0f3e-8a7b-4c6d-9e2f-1a3b5c7d9e0f"
+BOB = orc.TASK_CLIENTS_DEFAULT
+DOMAINS = ("example.com",)
+
+
+def task(*, outcome="completed", trigger="message", key="NEX-42", env=True, org=True,
+         creator="Anna@Example.com", directory_id="dir-anna", client=BOB, turn_id=TURN,
+         **more) -> dict:
+    """A record as readers/orc's `record.build_task_record` publishes it: keep it in step with
+    readers/orc/tests/test_tasks.py's `test_a_record_is_the_row_with_this_lanes_uids`, which
+    pins the whole record."""
+    return {
+        "schema_version": 1,
+        "kind": "task_event",
+        "instance": "orc.example.com",
+        "event_id": 101,
+        "created_at": "2026-12-04T10:15:30.000Z",
+        "outcome": outcome,
+        "turn_id": turn_id,
+        "trigger": trigger,
+        "room": {"id": ROOM, "uid": ROOM_UID, "jira_issue_key": key},
+        "environment": ({
+            "id": ENV, "uid": f"orc:orc.example.com:odoo-env:{ENV}", "name": "Nexorium/Staging",
+            "org_id": ORG if org else None,
+            "org_uid": f"orc:orc.example.com:org:{ORG}" if org else None,
+            "organization": "Nexorium" if org else None,
+        } if env else None),
+        "creator": ({"email": creator, "directory_id": directory_id} if creator else None),
+        "origin": ({"client_id": "client-1", "client_name": client} if client else None),
+        "observed_at": "2026-12-04T10:16:02+00:00",
+        **more,
+    }
+
+
+def task_one(r: dict) -> dict:
+    events, why = orc.task_events(r, "opsway", "example", DOMAINS, (BOB,))
+    assert len(events) == 1, why
+    return events[0]
+
+
+class TestTaskReplied:
+    def test_the_rooms_creator_is_asked(self):
+        e = task_one(task())
+        assert e["id"] == f"orc:task:turn:{TURN}"
+        assert (e["source"], e["type"]) == ("orc", "task.replied")
+        assert e["t"] == "2026-12-04T10:15:30.000Z"
+        # Mentioned, so the direct-ask rule wakes their agent; no `by`, the room's agent acted.
+        assert e["people"] == [{"email": "anna@example.com", "part": "mentioned",
+                                "uid": "email:opsway:anna@example.com"}]
+        assert e["importance"] == orc.TASK_IMPORTANCE_DEFAULT
+        assert "episode" not in e
+
+    def test_the_refs_name_the_room_its_environment_organization_and_issue(self):
+        refs = task_one(task())["refs"]
+        assert [r["uid"] for r in refs] == [
+            ROOM_UID,
+            f"orc:orc.example.com:odoo-env:{ENV}",
+            f"orc:orc.example.com:org:{ORG}",
+            "jira:example:issue:NEX-42",
+        ]
+        assert refs[1]["label"] == "Nexorium/Staging" and refs[2]["label"] == "Nexorium"
+        # A bare key would overwrite the issue's name in Mind.
+        assert "label" not in refs[3]
+
+    def test_only_what_there_is_is_referred_to(self):
+        refs = task_one(task(key=None, env=False))["refs"]
+        assert [r["uid"] for r in refs] == [ROOM_UID]
+        refs = task_one(task(org=False))["refs"]
+        assert len(refs) == 3 and all(":org:" not in r["uid"] for r in refs)
+
+    def test_the_title_names_the_environment_and_issue(self):
+        assert task_one(task())["title"] == "Nexorium/Staging, NEX-42: ORC's agent replied"
+        assert task_one(task(key=None))["title"] == "Nexorium/Staging: ORC's agent replied"
+
+    @pytest.mark.parametrize("outcome", ["max_turns", "error", "lost"])
+    def test_the_title_says_an_outcome_other_than_completed(self, outcome):
+        e = task_one(task(outcome=outcome))
+        assert e["title"] == f"Nexorium/Staging, NEX-42: ORC's agent replied ({outcome})"
+        assert "may be no reply" in e["summary"]
+
+    def test_the_summary_says_how_to_read_the_room(self):
+        s = task_one(task(trigger="wakeup"))["summary"]
+        assert f"Read it with orc_read_messages on room {ROOM}" in s
+        assert "Environment: Nexorium/Staging (ORC organization Nexorium)" in s
+        assert "Jira issue: NEX-42" in s
+        assert "started by a wake-up, ended completed" in s
+        assert f"through {BOB}" in s and "directory id dir-anna" in s
+
+    def test_a_wakeup_that_completed_asks_too(self):
+        # An open question in the spec; sent for now, and the summary says which it was.
+        assert task_one(task(trigger="wakeup"))["type"] == "task.replied"
+
+    def test_no_environment_still_asks(self):
+        e = task_one(task(env=False, key=None))
+        assert e["title"].startswith("An ORC room without an environment: ")
+        assert "Environment: none recorded" in e["summary"]
+
+    def test_a_turn_orc_did_not_record_is_named_by_its_event(self):
+        assert task_one(task(turn_id=None))["id"] == "orc:task:orc.example.com:event:101"
+
+    @pytest.mark.parametrize(("record", "why"), [
+        (task(creator=None), orc.TASK_NO_CREATOR),
+        (task(creator="someone@client.example"), orc.TASK_OUTSIDE),
+        # A look-alike domain is not ours.
+        (task(creator="anna@example.com.evil.test"), orc.TASK_OUTSIDE),
+        (task(client="Claude Code"), orc.TASK_OTHER_CLIENT),
+        (task(client=None), orc.TASK_OTHER_CLIENT),
+    ])
+    def test_who_is_not_asked(self, record, why):
+        assert orc.task_events(record, "opsway", "example", DOMAINS, (BOB,)) == ([], why)
+
+    def test_the_rooms_orc_organization_plays_no_part(self):
+        # Acceptance 6: an OpsWay engineer's room in a client's organization still asks.
+        client_org = task()
+        other = "77777777-6666-4555-8444-333333333333"
+        client_org["environment"].update(org_id=other, organization="Client Ltd",
+                                         org_uid=f"orc:orc.example.com:org:{other}")
+        e = task_one(client_org)
+        assert e["people"][0]["uid"] == "email:opsway:anna@example.com"
+        assert f"orc:orc.example.com:org:{other}" in [r["uid"] for r in e["refs"]]
+
+    def test_the_clients_are_a_setting(self):
+        s = Settings(**OURS, orc_task_clients="Bob — personal business assistant, Other Bot")
+        assert s.task_clients == (BOB, "Other Bot")
+        assert Settings(**OURS).task_clients == (BOB,)
+        with pytest.raises(ValidationError):
+            Settings(**OURS, orc_task_importance=11)
+
+
+class TestTaskPush:
+    @respx.mock
+    async def test_a_page_published_twice_asks_once(self):
+        # Acceptance 7: the same page twice adds no second memory.
+        route, seen = mind_that_remembers()
+        assert await handle("orc", push(task()), S) == (204, "ingested")
+        assert await handle("orc", push(task(observed_at="2026-12-04T10:17:02+00:00")), S) \
+            == (204, "refused")
+        assert seen == {f"orc:task:turn:{TURN}"} and route.call_count == 2
+
+    @respx.mock
+    async def test_what_asks_nobody_calls_nobody(self):
+        route = respx.post(OBSERVE).mock(return_value=httpx.Response(202, json={"accepted": []}))
+        assert await handle("orc", push(task(client="Claude Code")), S) == \
+            (204, orc.TASK_OTHER_CLIENT)
+        assert await handle("orc", push(task(creator=None)), S) == (204, orc.TASK_NO_CREATOR)
+        assert await handle("orc", push({"kind": "task_event", "event_id": 1}), S) == \
+            (204, "not an ORC task record")
+        assert route.call_count == 0
+
+    @respx.mock
+    async def test_the_event_sent_is_the_one_made(self):
+        route = respx.post(OBSERVE).mock(
+            return_value=httpx.Response(202, json={"accepted": [f"orc:task:turn:{TURN}"]}))
+        await handle("orc", push(task()), S)
+        sent = json.loads(route.calls[0].request.content)["events"][0]
+        assert sent["people"][0]["part"] == "mentioned" and sent["refs"][0]["uid"] == ROOM_UID
+        assert sent["importance"] == S.orc_task_importance
+
+    @respx.mock
+    async def test_mind_down_is_a_retry(self):
+        respx.post(OBSERVE).mock(return_value=httpx.Response(503))
+        status, _ = await handle("orc", push(task()), S)
+        assert status == 503
+
+    @respx.mock
+    async def test_the_push_uses_the_deployments_settings(self):
+        ours = S.model_copy(update={"instance": "acme", "jira_site": "acme-jira",
+                                    "org_domains": "acme.example",
+                                    "orc_task_clients": "Acme Assistant",
+                                    "orc_task_importance": 7})
+        route = respx.post(OBSERVE).mock(
+            return_value=httpx.Response(202, json={"accepted": [f"orc:task:turn:{TURN}"]}))
+        # OSNOVA's default client and domain are not this deployment's.
+        assert await handle("orc", push(task()), ours) == (204, orc.TASK_OUTSIDE)
+        assert await handle("orc", push(task(creator="bo@acme.example")), ours) == \
+            (204, orc.TASK_OTHER_CLIENT)
+        record = task(creator="bo@acme.example", client="Acme Assistant")
+        assert await handle("orc", push(record), ours) == (204, "ingested")
+        sent = json.loads(route.calls[0].request.content)["events"][0]
+        assert sent["people"][0]["uid"] == "email:acme:bo@acme.example"
+        assert sent["refs"][-1] == {"uid": "jira:acme-jira:issue:NEX-42"}
+        assert sent["importance"] == 7

@@ -6,8 +6,8 @@
     POST /push/grain   a Pub/Sub push from `grain-ingested` (grain-sync's recording changes)
     POST /push/github  a Pub/Sub push from `github-ingested` (readers/github's webhook deliveries)
     POST /push/orc     a Pub/Sub push from `orc-ingested` (readers/orc's trials on OpsWay's AI key,
-                       org tokens close to expiry, and ORC's own expiring certificates,
-                       domains and keys)
+                       org tokens close to expiry, ORC's own expiring certificates,
+                       domains and keys, and task rooms' ended turns)
     POST /push/jira-support  a Pub/Sub push from `jira-changed` on its own subscription
                        (`jira-changed-support`): OSNOVA support tickets, to each client's own
                        Mind (support.py)
@@ -194,6 +194,15 @@ async def handle(
         events = orc_map.expiry_events(record)
         if not events:
             return 204, "no event"
+        event, also = events[0], events[1:]
+    elif kind == "orc" and record.get("kind") == orc_map.TASK_EVENT_KIND:
+        if not isinstance(record.get("room"), dict) or not record["room"].get("uid") \
+                or not record.get("created_at"):
+            return 204, "not an ORC task record"
+        events, why = orc_map.task_events(record, s.instance, s.jira_site, s.domains,
+                                          s.task_clients, s.orc_task_importance)
+        if not events:
+            return 204, why or "no event"
         event, also = events[0], events[1:]
     elif kind == "orc" and record.get("kind") == orc_map.TOKEN_KIND:
         if not record.get("org_uid") or not record.get("token_id"):

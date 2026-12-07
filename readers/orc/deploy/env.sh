@@ -21,7 +21,8 @@ load_settings orc-reader PROJECT TOPIC_PROJECT REGION ORC_BASE_URL ORC_INSTANCE?
 # (osnova:<OSNOVA_INSTANCE>:platform:<ORC_INSTANCE>, the uid ORC's uptime alerts are filed under).
 
 # --- destination -------------------------------------------------------------
-# One record per organization with a trial on OpsWay's AI key, every run.
+# The hourly job: a record per organization in scope, per org token and per expiry item, every
+# run. The task job: a record per task room's ended turn, every minute.
 export INGESTED_TOPIC="${INGESTED_TOPIC:-orc-ingested}"
 # The connector's push subscription (connectors/osnova/deploy/50_subscriptions.sh). 40_deploy.sh
 # refuses to deploy until it exists: a topic with no subscription discards what it is given.
@@ -41,6 +42,23 @@ export DRY_RUN="${DRY_RUN:-true}"
 # hear of it the same day.
 export SCHEDULE="${SCHEDULE:-25 * * * *}"
 export TIMEZONE="${TIMEZONE:-Europe/Warsaw}"
+
+# --- the task job: orc-task-reader -------------------------------------------
+# The same image, package, token and topic, its own Cloud Run job (--args=tasks): ORC's task
+# events feed (ADR-126), every minute, Cloud Scheduler's smallest step. It keeps one cursor in a
+# bucket of PROJECT; only its scripts (50_task_state.sh, 60_task_deploy.sh) read the bucket's
+# name from the settings (load_task_settings), so the hourly job's scripts do not need it.
+export TASK_JOB="${TASK_JOB:-orc-task-reader}"
+export TASK_SCHEDULE="${TASK_SCHEDULE:-* * * * *}"
+export TASK_STATE_OBJECT="${TASK_STATE_OBJECT:-orc-task-reader/cursor.json}"
+# Pages a run reads at most, and the events per page (ORC's maximum is 500).
+export TASK_PAGES="${TASK_PAGES:-10}"
+export TASK_LIMIT="${TASK_LIMIT:-100}"
+
+# TASK_STATE_BUCKET, from the settings: a bucket name is global.
+load_task_settings() {
+  load_settings orc-reader TASK_STATE_BUCKET
+}
 
 # --- identity ----------------------------------------------------------------
 export READER_SA="${READER_SA:-orc-reader}"

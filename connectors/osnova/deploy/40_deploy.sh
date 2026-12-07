@@ -38,6 +38,8 @@ gcloud run deploy "$SERVICE_NAME" \
   --set-env-vars="PUSH_SERVICE_ACCOUNT=${PUSH_SA_EMAIL},PUSH_AUDIENCE=${url:-unset}" \
   --set-env-vars="JIRA_SITE=${JIRA_SITE}" --set-env-vars="^|^ORG_DOMAINS=${ORG_DOMAINS}" \
   --set-env-vars="ORC_SUPERSEDED_TOKENS=${ORC_SUPERSEDED_TOKENS}" \
+  --set-env-vars="^|^ORC_TASK_CLIENTS=${ORC_TASK_CLIENTS}" \
+  --set-env-vars="ORC_TASK_IMPORTANCE=${ORC_TASK_IMPORTANCE}" \
   --set-env-vars="^|^SUPPORT_INSTANCES=${SUPPORT_INSTANCES}" --set-env-vars="SUPPORT_PROJECT=${SUPPORT_PROJECT}" \
   --quiet
 url="$(service_url)"

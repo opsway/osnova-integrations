@@ -1,5 +1,6 @@
 """readers/orc's records (`orc-ingested`) as OSNOVA events: trials on OpsWay's AI key
-and, at the end of this module, org API tokens close to expiry.
+and, further down this module, org API tokens close to expiry, ORC's own expiring certificates,
+domains and keys, and task rooms that answered (asking the person who opened the room).
 
 The reader publishes, on every run, each organization with a trial on OpsWay's AI key (or OpsWay's
 key in use with no trial), as ORC's AI usage report gave it. What is news is decided here, from
@@ -18,7 +19,7 @@ ORC's own figures (never a recomputed day count):
 None of the first four is sent once the trial is over, bar `trial.over` itself.
 
 **Ids name the fact, so a poll that finds nothing new sends ids Mind has seen**, and Mind ignores
-an id it has seen (mind/docs/reference.md). The reader is stateless because of it:
+an id it has seen (mind/docs/reference.md). The hourly reader is stateless because of it:
 
   - a threshold (7, 1, 0 days left) is named by the trial's last day and the threshold: it can be
     true on one day only;
@@ -33,13 +34,15 @@ an id it has seen (mind/docs/reference.md). The reader is stateless because of i
 re-presentation of "ends in 7 days". The organization is the ref all of them share, as
 sync/orc minted it: `orc:<instance>:org:<uuid>`, with its tenant `orc:<instance>:tenant:<uuid>`.
 
-Every event is dated when the reader read the report: an alert that a late run finds is still
-news to whoever has to act on it.
+Every report event is dated when the reader read the report: an alert that a late run finds is
+still news to whoever has to act on it. (A task room's event is dated when its turn ended.)
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
+
+from .email import person_uid
 
 SOURCE = "orc"
 TITLE_MAX = 300
@@ -454,3 +457,149 @@ def expiry_events(r: dict) -> list[dict]:
         "refs": [{"uid": r["platform_uid"], "label": PLATFORM_LABEL}],
         "episode": episode[:EPISODE_MAX],
     }]
+
+
+# --- A task room answered: ask the person who opened it ---------------------------------
+#
+# readers/orc's `orc-task-reader` publishes every row of ORC's task events feed (ADR-126 in
+# opsway/odoo-agent-gateway) as `kind: "task_event"`: one task room's `turn.ended`, with the room,
+# its environment, its creator and the OAuth client it was opened through. Every row, unfiltered;
+# who is asked is decided here (the feature's spec, D4):
+#
+#   - the creator's address is on one of the organization's domains (`ORG_DOMAINS`). The room's
+#     ORC organization plays no part: an OpsWay engineer's room in a client's organization
+#     reaches OpsWay's Mind, a client employee's room in an OpsWay organization does not;
+#   - the room was opened through OSNOVA (`origin.client_name` in `ORC_TASK_CLIENTS`): a room
+#     made in ORC's own UI or from a person's own Claude Code has its person watching already.
+#     A client picks its own name, so this is a convenience, not a boundary. OSNOVA's one client
+#     serves a held agent's run and Bob in a person's chat alike, so a room opened from Bob's chat
+#     asks too (an open question in the spec);
+#   - a row with no creator asks nobody.
+#
+# **The creator is matched by address**, `email:<instance>:<address>`, as every person in Mind
+# today; the row's `directory_id` is carried in the summary only (an open question: Mind's people
+# uids are not keyed by it). The creator is `mentioned`, so OSNOVA's direct-ask rule wakes the
+# agent of theirs whose records hold the room's environment. No `by`: the room's agent made the
+# change, not the creator, and Mind never asks a person about their own change.
+#
+# **The id names the turn**, `orc:task:turn:<turn_id>` (a UUID), so a page published twice adds
+# nothing (Mind ignores an id it has seen). Every outcome asks, `wakeup` turns that ended
+# `completed` included (another open question): the event says which it was. The event carries no
+# free text from the room; the woken turn reads it itself with `orc_read_messages`, as its holder.
+
+TASK_EVENT_KIND = "task_event"
+TASK_REPLIED_TYPE = "task.replied"
+TASK_ID_PREFIX = "orc:task"
+TASK_COMPLETED = "completed"
+# OSNOVA core's OAuth client name (its `CLIENT_NAME`): the rooms opened through OSNOVA.
+TASK_CLIENTS_DEFAULT = "Bob — personal business assistant"
+TASK_IMPORTANCE_DEFAULT = 5
+# Why a task record asks nobody (the push's logged outcome).
+TASK_NO_CREATOR = "no creator"
+TASK_OUTSIDE = "creator outside the organization"
+TASK_OTHER_CLIENT = "not opened through OSNOVA"
+TRIGGERS = {"message": "a message", "wakeup": "a wake-up", "background": "background work"}
+
+
+def task_skip(r: dict, domains: tuple[str, ...], clients: tuple[str, ...]) -> str | None:
+    """Why a task record asks nobody, or None when it asks its creator."""
+    address = ((r.get("creator") or {}).get("email") or "").strip().lower()
+    if not address:
+        return TASK_NO_CREATOR
+    if address.rpartition("@")[2] not in domains:
+        return TASK_OUTSIDE
+    if ((r.get("origin") or {}).get("client_name") or "") not in clients:
+        return TASK_OTHER_CLIENT
+    return None
+
+
+def task_event_id(r: dict) -> str:
+    """`orc:task:turn:<turn_id>`; a row whose turn ORC did not record is named by its event:
+    `orc:task:<instance>:event:<id>` (ORC's event ids are its own, so the instance is in it)."""
+    if r.get("turn_id"):
+        return f"{TASK_ID_PREFIX}:turn:{r['turn_id']}"
+    return f"{TASK_ID_PREFIX}:{r['instance']}:event:{r['event_id']}"
+
+
+def _task_where(r: dict) -> str:
+    env = r.get("environment") or {}
+    key = (r.get("room") or {}).get("jira_issue_key")
+    return ", ".join(x for x in (env.get("name") or "An ORC room without an environment", key) if x)
+
+
+def task_title(r: dict) -> str:
+    outcome = r.get("outcome")
+    title = f"{_task_where(r)}: ORC's agent replied"
+    if outcome != TASK_COMPLETED:
+        title += f" ({outcome or 'outcome unknown'})"
+    return _clip(title, TITLE_MAX)
+
+
+def task_summary(r: dict) -> str:
+    room, env = r["room"], r.get("environment")
+    creator, origin = r.get("creator") or {}, r.get("origin") or {}
+    outcome, trigger = r.get("outcome"), r.get("trigger")
+    lines = []
+    if env:
+        org = env.get("organization")
+        lines.append(f"Environment: {env.get('name') or env['id']}"
+                     + (f" (ORC organization {org})" if org else ""))
+    else:
+        lines.append("Environment: none recorded for this room")
+    if room.get("jira_issue_key"):
+        lines.append(f"Jira issue: {room['jira_issue_key']}")
+    lines.append(f"Turn: started by {TRIGGERS.get(trigger, trigger or 'an unrecorded trigger')}, "
+                 f"ended {outcome or 'with no outcome recorded'}")
+    who = creator.get("email") or "?"
+    if creator.get("directory_id"):
+        who += f" (directory id {creator['directory_id']})"
+    lines.append(f"Room opened by {who} through {origin.get('client_name') or '?'}")
+    lines.append(f"Ended at {_instant(r.get('created_at'))}")
+    lines.append("")
+    if outcome == TASK_COMPLETED:
+        lines.append("ORC's agent in the room finished its turn and its reply is in the room.")
+    else:
+        lines.append("ORC's agent in the room stopped without completing its turn: there may be "
+                     "no reply, only what went wrong.")
+    lines.append(f"Read it with orc_read_messages on room {room['id']}, then answer with "
+                 "orc_send_message or archive the room.")
+    return "\n".join(lines)
+
+
+def _task_refs(r: dict, jira_site: str) -> list[dict]:
+    room, env = r["room"], r.get("environment")
+    where = (env or {}).get("name")
+    refs = [{"uid": room["uid"],
+             "label": _clip("ORC task room" + (f" on {where}" if where else ""), LABEL_MAX)}]
+    if env:
+        refs.append({"uid": env["uid"], **({"label": _clip(where, LABEL_MAX)} if where else {})})
+        if env.get("org_uid"):
+            org = env.get("organization")
+            refs.append({"uid": env["org_uid"],
+                         **({"label": _clip(org, LABEL_MAX)} if org else {})})
+    if room.get("jira_issue_key") and jira_site:
+        # jira-sync's uid. No label: a bare key would overwrite the issue's name in Mind.
+        refs.append({"uid": f"jira:{jira_site}:issue:{room['jira_issue_key']}"})
+    return refs
+
+
+def task_events(r: dict, instance: str, jira_site: str, domains: tuple[str, ...],
+                clients: tuple[str, ...],
+                importance: int = TASK_IMPORTANCE_DEFAULT) -> tuple[list[dict], str | None]:
+    """The event one task record makes, asking the room's creator; or none, and why."""
+    why = task_skip(r, domains, clients)
+    if why:
+        return [], why
+    address = r["creator"]["email"].strip().lower()
+    return [{
+        "id": task_event_id(r),
+        "t": r["created_at"],
+        "source": SOURCE,
+        "type": TASK_REPLIED_TYPE,
+        "title": task_title(r),
+        "summary": task_summary(r),
+        "people": [{"email": address, "part": "mentioned",
+                    "uid": person_uid(instance, address)}],
+        "refs": _task_refs(r, jira_site),
+        "importance": importance,
+    }], None

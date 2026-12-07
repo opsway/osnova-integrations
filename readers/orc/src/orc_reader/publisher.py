@@ -33,7 +33,8 @@ class Publisher:
             json.dumps(record, ensure_ascii=False).encode("utf-8"),
             source="orc",
             kind=str(record.get("kind") or ""),
-            uid=str(record.get("org_uid") or ""),
+            # The organization a report's record is about; a task event's room.
+            uid=str(record.get("org_uid") or (record.get("room") or {}).get("uid") or ""),
         ))
 
     def flush(self) -> None:

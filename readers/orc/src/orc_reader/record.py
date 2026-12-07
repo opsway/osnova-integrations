@@ -1,6 +1,7 @@
-"""What `orc-ingested` carries: one organization's trial on OpsWay's AI key (`kind: "trial"`,
-One org API token close to its expiry (`kind: "org_token"`), or one
-item of ORC's own expiry register (`kind: "orc_expiry"`).
+"""What `orc-ingested` carries: one organization's trial on OpsWay's AI key (`kind: "trial"`),
+one org API token close to its expiry (`kind: "org_token"`), one
+item of ORC's own expiry register (`kind: "orc_expiry"`), or one task room's ended turn
+(`kind: "task_event"`, from `orc-task-reader`).
 
 The reader is dumb: it publishes what ORC reports about each organization in
 scope, on every run, and decides nothing. What is news, and the events' ids and episodes, are the
@@ -14,7 +15,7 @@ ORC's report and not here: this lane is about OpsWay's key.
 it came. `day` is the reader's own date in Poland when it read the report: the connector names a
 lasting state's daily report by it, so it is a date in the same zone as ORC's trial days.
 
-The record names no person and carries no secret: ORC's report has none (its property 4). Of the
+A trial record names no person and carries no secret: ORC's report has none (its property 4). Of the
 credentials it carries only whether the organization has a key of its own and how many members
 have a personal one, which is what says whose work stops once the trial is over.
 """
@@ -178,5 +179,69 @@ def build_expiry_record(row: dict[str, Any], header: dict[str, Any], instance: s
         "renewed_by": header["renewed_by"],
         "warn_days": int(header["warn_days"]),
         "today": header["today"],
+        "observed_at": observed_at.isoformat(),
+    }
+
+
+# --- Task events ------------------------------------------------------------------------
+#
+# One row of ORC's task events feed (ADR-126): a task room's `turn.ended`, with the room, its
+# environment, the room's creator and the OAuth client it was opened through. Published as read,
+# every row, `creator: null` and foreign clients included: who is asked is the connector's to
+# decide (connectors/osnova/.../orc.py), and a reader that filters loses rows where no later step
+# can see they were there. The row is ids, enums and names, never content (ADR-126 decision 3);
+# the record adds only the uids this lane names things by.
+
+TASK_KIND = "task_event"
+
+
+def encode_room_id(room_id: str) -> str:
+    """A Matrix room id as ORC encodes it for its engine (`encodeRoomIdForEngine`,
+    orc-app/lib/engine-ids.ts): the leading `!` dropped and the first `:` turned into `_`, so a
+    uid made of it gains no `:` of its own."""
+    if not room_id.startswith("!"):
+        raise ValueError(f"a Matrix room id starts with '!': {room_id!r}")
+    return room_id[1:].replace(":", "_", 1)
+
+
+def room_uid(instance: str, room_id: str) -> str:
+    """A task room's uid, `orc:<instance>:task:<encoded room id>`."""
+    return f"orc:{instance}:task:{encode_room_id(room_id)}"
+
+
+def build_task_record(row: dict[str, Any], instance: str,
+                      observed_at: datetime) -> dict[str, Any]:
+    """One task event as the reader publishes it. Pure."""
+    room, env = row["room"], row.get("environment")
+    org_id = str(env["organization_id"]) if env and env.get("organization_id") else None
+    creator, origin = row.get("creator"), row.get("origin")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": TASK_KIND,
+        "instance": instance,
+        "event_id": int(row["id"]),
+        "created_at": row["created_at"],
+        "outcome": row.get("outcome"),
+        "turn_id": row.get("turn_id"),
+        "trigger": row.get("trigger"),
+        "room": {
+            # Raw, as the room tools take it: the woken turn passes it to orc_read_messages.
+            "id": room["id"],
+            "uid": room_uid(instance, room["id"]),
+            "jira_issue_key": room.get("jira_issue_key"),
+        },
+        # sync/orc's uids for an environment and an organization, as the token records name them.
+        "environment": ({
+            "id": str(env["id"]),
+            "uid": f"orc:{instance}:odoo-env:{env['id']}",
+            "name": env.get("name") or "",
+            "org_id": org_id,
+            "org_uid": f"orc:{instance}:org:{org_id}" if org_id else None,
+            "organization": env.get("organization"),
+        } if env else None),
+        "creator": ({"email": creator["email"], "directory_id": creator.get("directory_id")}
+                    if creator else None),
+        "origin": ({"client_id": origin["client_id"], "client_name": origin.get("client_name")}
+                   if origin else None),
         "observed_at": observed_at.isoformat(),
     }

@@ -1,5 +1,6 @@
-"""ORC's three admin reports, read-only: `GET /api/admin/ai-usage?days=7`,
-`GET /api/admin/token-expiry?days=7` and `GET /api/admin/expiry-register`.
+"""ORC's admin reads, read-only: three reports, `GET /api/admin/ai-usage?days=7`,
+`GET /api/admin/token-expiry?days=7` and `GET /api/admin/expiry-register`, and the task events
+feed, `GET /api/admin/task-events?after=<id>&limit=<n>`.
 
 The report lists every live organization with its trial on OpsWay's AI key: the USD cap and what
 OpsWay spent against it, the last day and the days left (computed by ORC's database), and flags
@@ -25,6 +26,13 @@ gate, same token. An ORC without it answers 404, which is `OrcNotFound`, so the 
 **The expiry register** lists ORC's own certificates, domains and service keys,
 each with a `status` ORC computed against its `warn_days`. Same gate, same token. An ORC without
 it answers 404 (`OrcNotFound`).
+
+**The task events feed** (ADR-126 in opsway/odoo-agent-gateway, ORC's half of the contract;
+README.md is this side's) pages every task room's `turn.ended` after a cursor, in id order. Same
+gate, same token. A full page answers `next_after` = its last id; a short one, empty included,
+answers `next_after` = `head`. A cursor below ORC's retention floor answers `410 cursor_expired`,
+which is `CursorExpired`, carrying `head`. Every row is checked against the contract: a dropped
+field fails the run rather than waking nobody quietly (ADR-126: "reversing it is invisible").
 """
 
 from __future__ import annotations
@@ -130,6 +138,44 @@ EXPIRY_STATUSES = ("expired", "due", "unknown", "ok", "auto", "never")
 EXPIRY_DATED = ("expired", "due")
 
 
+TASK_PATH = "/api/admin/task-events"
+# ORC's `DEFAULT_EVENTS_LIMIT` and `MAX_EVENTS_LIMIT` (lib/tasks/events.ts): a larger `limit` is cut
+# to the maximum, and a page is full when it holds `limit` rows, so asking for more than the
+# maximum would read every full page as short.
+TASK_DEFAULT_LIMIT = 100
+TASK_MAX_LIMIT = 500
+_GONE = 410
+CURSOR_EXPIRED = "cursor_expired"
+
+# Each task event's fields this reader reads (ADR-126 decision 3). `environment`, `creator` and
+# `origin` may be null as a whole (`TASK_NULLABLE`); when they are objects, their fields are
+# required. `outcome`, `turn_id` and `trigger` may be null too, as values.
+TASK_REQUIRED = (
+    ("id",),
+    ("created_at",),
+    ("outcome",),
+    ("turn_id",),
+    ("trigger",),
+    ("room",),
+    ("room", "id"),
+    ("room", "jira_issue_key"),
+    ("environment",),
+    ("environment", "id"),
+    ("environment", "name"),
+    ("environment", "organization_id"),
+    ("environment", "organization"),
+    ("creator",),
+    ("creator", "email"),
+    ("creator", "directory_id"),
+    ("origin",),
+    ("origin", "client_id"),
+    ("origin", "client_name"),
+)
+TASK_NULLABLE = ("environment", "creator", "origin")
+# Never null in `TaskEventRow`: a null here is a broken contract, not an event to skip.
+TASK_NOT_NULL = ("id", "created_at", "room")
+
+
 def _is_iso_day(value: Any) -> bool:
     try:
         return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
@@ -143,6 +189,25 @@ class OrcError(RuntimeError):
 
 class OrcNotFound(OrcError):
     """ORC has no such route: it predates the release that ships the report."""
+
+
+class CursorExpired(OrcError):
+    """The task events feed's `410 cursor_expired`: the cursor is below ORC's retention floor.
+
+    `head` is where the reader resumes (ADR-126 decision 5), and `oldest_available_after` the
+    floor, for the log of what was lost."""
+
+    def __init__(self, after: int, oldest_available_after: int | None, head: int) -> None:
+        super().__init__(f"{TASK_PATH}: cursor {after} expired (ORC keeps events after "
+                         f"{oldest_available_after}); resume from head {head}")
+        self.after = after
+        self.oldest_available_after = oldest_available_after
+        self.head = head
+
+
+def _event_id(value: Any) -> bool:
+    """An `orc_events.id` as the feed answers it: a whole number, not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def contract_gaps(rows: list[dict[str, Any]], required: tuple[tuple[str, ...], ...] = REQUIRED,
@@ -164,7 +229,7 @@ def contract_gaps(rows: list[dict[str, Any]], required: tuple[tuple[str, ...], .
 
 
 class Orc:
-    """Read-only client over ORC's two admin reports."""
+    """Read-only client over ORC's admin reports and its task events feed."""
 
     def __init__(self, base_url: str, token: str, timeout: float = 60.0,
                  transport: httpx.BaseTransport | None = None) -> None:
@@ -248,6 +313,68 @@ class Orc:
         log.info("expiry register", items=len(rows), needs_attention=header["needs_attention"])
         return header, rows
 
+    def task_events(self, after: int | None,
+                    limit: int = TASK_DEFAULT_LIMIT) -> tuple[list[dict[str, Any]], int, int]:
+        """One page of the task events feed: its events, `next_after` and `head`, checked
+        against ADR-126.
+
+        `after` None asks where the feed stands: no events, and `next_after` = `head`. Raises
+        `CursorExpired` when `after` is below ORC's retention floor, and `OrcNotFound` against an
+        ORC without the feed.
+        """
+        if not 1 <= limit <= TASK_MAX_LIMIT:
+            raise ValueError(f"limit must be 1 to {TASK_MAX_LIMIT}, not {limit}")
+        params = {"limit": str(limit)}
+        if after is not None:
+            params["after"] = str(after)
+        body = self._get(TASK_PATH, **params)
+        gaps = [f"{key} (an event id)" for key in ("next_after", "head")
+                if not _event_id(body.get(key))]
+        rows = body.get("events")
+        if not isinstance(rows, list):
+            gaps.append("events (a list)")
+            rows = []
+        gaps += contract_gaps(rows, TASK_REQUIRED, TASK_NULLABLE)
+        gaps += sorted({f"{key} (null)" for row in rows for key in TASK_NOT_NULL
+                        if key in row and row[key] is None})
+        if any(not _event_id(row.get("id")) for row in rows):
+            gaps.append("id (an event id)")
+        # What the record is built from: a null here would fail every run on the same page.
+        if any(isinstance(row.get("creator"), dict)
+               and not (isinstance(row["creator"].get("email"), str)
+                        and row["creator"]["email"].strip()) for row in rows):
+            gaps.append("creator.email (an address)")
+        if any(isinstance(row.get("room"), dict)
+               and not (isinstance(row["room"].get("id"), str)
+                        and row["room"]["id"].startswith("!")) for row in rows):
+            gaps.append("room.id (a Matrix room id, '!…')")
+        if gaps:
+            raise OrcError(f"{TASK_PATH}: {', '.join(sorted(set(gaps)))}: nothing is published.")
+        ids = [row["id"] for row in rows]
+        if ids != sorted(set(ids)) or (after is not None and ids and ids[0] <= after):
+            # The cursor would move past rows not yet seen, or back over rows already sent.
+            raise OrcError(f"{TASK_PATH}: events out of id order after {after}: "
+                           "nothing is published.")
+        if after is None and rows:
+            raise OrcError(f"{TASK_PATH}: events without a cursor: nothing is published.")
+        log.info("task events", after=after, events=len(rows), next_after=body["next_after"],
+                 head=body["head"])
+        return rows, body["next_after"], body["head"]
+
+    @staticmethod
+    def _gone(path: str, r: httpx.Response, params: dict[str, str]) -> OrcError:
+        """A 410: the feed's `cursor_expired`, or anything else as a plain failure."""
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if (path == TASK_PATH and isinstance(body, dict)
+                and body.get("error") == CURSOR_EXPIRED and _event_id(body.get("head"))):
+            oldest = body.get("oldest_available_after")
+            return CursorExpired(int(params.get("after", "-1")),
+                                 oldest if _event_id(oldest) else None, body["head"])
+        return OrcError(f"{path}: {_GONE} {r.text[:200]!r}")
+
     def _get(self, path: str, **params: str) -> dict[str, Any]:
         """One read, retried only where retrying can help: a 5xx, a 429, a dropped connection.
 
@@ -276,6 +403,8 @@ class Orc:
                 continue
             if r.status_code == _NOT_FOUND:
                 raise OrcNotFound(f"{path}: {_NOT_FOUND} from ORC: this ORC has no such route")
+            if r.status_code == _GONE:
+                raise self._gone(path, r, params)
             if r.is_error:
                 raise OrcError(f"{path}: {r.status_code} {r.text[:200]!r}")
             try:
