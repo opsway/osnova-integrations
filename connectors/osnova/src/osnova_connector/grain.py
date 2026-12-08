@@ -16,9 +16,10 @@ calendar mapping drops the graph's kinds. Each becomes one event:
            the graph's node are one name and every memory of the event leads to the recording;
            the calendar meeting, gcal:<instance>:event:<hash of the iCalUID> (the calendar
            mapping's uid), when Grain matched the invitation, so the recording meets the meeting
-  people   recorder and participants with an address, as email:<instance>:<address>; the
-           record's `owner` (who captured it) has the part `owner`: the event is theirs, and
-           Mind gives what no agent takes to their agent
+  people   recorder and participants with an address, as email:<instance>:<address>; when the
+           event carries notes, the record's `owner` (who captured it) has the part `owner`:
+           the event is theirs, and Mind gives what no agent takes to their agent. Without
+           notes they stay a `recorder`: there is nothing to give
   sections Grain's notes in the parts Mind reads them in (OSNOVA's openspec
            mind-event-sections): one per headed part of the summary, then one per action item.
            The lines above the summary (when, who, the link, the sensitive line) are in the
@@ -33,7 +34,9 @@ name) is an event of its own, `action.assigned`:
   title    "Action item for <name>: <text>"
   summary  the whole meeting, as the notes event says it: one item alone is too short for Mind to
            tell which of the person's agents it is for
-  sections the meeting's, as the notes event sends them
+  sections one, the item itself ("Action item: <text> (<who>)"): the notes event already
+           brings the meeting's sections, and a copy of each per item would be the same memories
+           presented again
   people   the assignee, part `assignee`; no `by`: Grain wrote it, and an item the recorder gave
            themselves is still asked of them; no `owner`: the item is asked of its assignee, and
            the notes event already takes what nobody claims to the recorder's agent
@@ -67,7 +70,8 @@ SENSITIVE = "sensitive"
 # is a context line Mind writes (title, date, people: up to 200 characters), a line break and the
 # section, together at most 1,500 (`SHORT`). Mind cuts a longer section and joins those past 16
 # itself, but a part it cuts loses its heading and a joined one its last words: cut here, each
-# part under its heading, so Mind takes them as sent.
+# part under its heading, so Mind takes them as sent. Mind counts as JavaScript does, in UTF-16
+# units (an emoji is two), so lengths here are counted the same way (`_units`).
 SECTION_MAX = 1_299
 SECTIONS_MAX = 16
 HEADING_MAX = 200
@@ -195,24 +199,63 @@ def _topics(text: str) -> list[tuple[str, str]]:
     return [(heading, words) for heading, words in topics if words]
 
 
+def _units(text: str) -> int:
+    """A text's length as Mind counts it: UTF-16 units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _head(text: str, most: int) -> str:
+    """The longest start of a text within `most` UTF-16 units, never half a character."""
+    if len(text) * 2 <= most:
+        return text
+    left = most
+    for n, c in enumerate(text):
+        left -= 2 if ord(c) > 0xFFFF else 1
+        if left < 0:
+            return text[:n]
+    return text
+
+
+def _sentence_end(text: str, within: int) -> int:
+    """Where the last sentence ends in a text's first `within` characters; 0 for none."""
+    ends = (m.end() for m in _SENTENCE_END.finditer(text[: within + 1]))
+    return max(ends, default=0)
+
+
+def _word_gap(text: str, within: int) -> int:
+    """Where the last whole word ends in a text's first `within` characters; 0 for none."""
+    if text[within : within + 1].isspace():
+        return within
+    gap = _LAST_GAP.search(text[:within])
+    return gap.start() if gap else 0
+
+
 def _pieces(paragraph: str, most: int) -> list[str]:
     """A paragraph in pieces of at most `most`: cut at a sentence end, else between two words.
 
-    Only a single word longer than `most` is cut inside.
+    Only a single word longer than `most` is cut inside, between two characters.
     """
     out = []
     p = paragraph.strip()
-    while len(p) > most:
-        head = p[:most]
-        end = max((m.end() for m in _SENTENCE_END.finditer(head)), default=0)
-        if not end and p[most].isspace():
-            end = most
-        if not end and (gap := _LAST_GAP.search(head)):
-            end = gap.start()
-        end = end or most
+    while _units(p) > most:
+        within = len(_head(p, most))
+        end = _sentence_end(p, within) or _word_gap(p, within) or within
         out.append(p[:end].strip())
         p = p[end:].strip()
     return [*out, p] if p else out
+
+
+def _first(section: str, most: int) -> str:
+    """A section's first words within `most`: up to its last sentence end or line break there.
+
+    Whichever of the two keeps more (a list's lines end with no full stop); with neither,
+    its last whole word.
+    """
+    if _units(section) <= most:
+        return section
+    within = len(_head(section, most))
+    end = max(_sentence_end(section, within), section.rfind("\n", 0, within + 1))
+    return section[: end if end > 0 else _word_gap(section, within) or within].rstrip()
 
 
 def _parts(heading: str, words: str) -> list[str]:
@@ -221,13 +264,13 @@ def _parts(heading: str, words: str) -> list[str]:
     Cut as Mind cuts (mind/src/sections.ts): at paragraph breaks, and a longer paragraph at a
     sentence end.
     """
-    heading = heading[:HEADING_MAX]
-    room = SECTION_MAX - (len(heading) + 1 if heading else 0)
+    heading = _head(heading, HEADING_MAX)
+    room = SECTION_MAX - (_units(heading) + 1 if heading else 0)
     out: list[str] = []
     part = ""
     for paragraph in _PARAGRAPH_BREAK.split(words):
         for piece in _pieces(paragraph, room):
-            if part and len(part) + 2 + len(piece) > room:
+            if part and _units(part) + 2 + _units(piece) > room:
                 out.append(part)
                 part = ""
             part = f"{part}\n\n{piece}" if part else piece
@@ -239,13 +282,14 @@ def _parts(heading: str, words: str) -> list[str]:
 def _at_most(found: list[str], most: int) -> list[str]:
     """Past `most` sections, the two neighbours shortest together become one (Mind's rule).
 
-    A joined one over `SECTION_MAX` keeps its first words: the rest is in the event's text.
+    A joined one over `SECTION_MAX` keeps its first words (`_first`): the rest is in the
+    event's text.
     """
     out = list(found)
     while len(out) > most:
-        at = min(range(len(out) - 1), key=lambda k: len(out[k]) + len(out[k + 1]))
+        at = min(range(len(out) - 1), key=lambda k: _units(out[k]) + _units(out[k + 1]))
         out[at : at + 2] = [f"{out[at]}\n\n{out[at + 1]}"]
-    return [_pieces(s, SECTION_MAX)[0] for s in out]
+    return [_first(s, SECTION_MAX) for s in out]
 
 
 def sections(r: dict) -> list[str]:
@@ -265,10 +309,13 @@ def sections(r: dict) -> list[str]:
     return _at_most(out, SECTIONS_MAX)
 
 
-def people(r: dict, instance: str) -> list[dict]:
+def people(r: dict, instance: str, *, owned: bool = False) -> list[dict]:
+    """The meeting's people; `owned`: the event carries notes, so its owner is marked."""
     out: dict[str, dict] = {}
     # Whose the meeting is (sync/grain: the first recorder), first: an address keeps one part.
-    listed = [(r["owner"], "owner")] if r.get("owner") else []
+    # Only with notes: Mind gives an owner's agent what nobody takes, and without notes that
+    # would be an event with nothing in it.
+    listed = [(r["owner"], "owner")] if owned and r.get("owner") else []
     listed += [(p, "recorder") for p in r.get("recorders") or []]
     listed += [(p, "attendee" if p.get("attended") else "invited")
                for p in r.get("participants") or []]
@@ -330,7 +377,6 @@ def action_events(r: dict, instance: str) -> list[dict]:
         return []
     out: dict[str, dict] = {}
     meeting = f"From the meeting: {_title_of(r)}\n{summary(r)}"[:SUMMARY_MAX]
-    parts = sections(r)
     for item in r.get("action_items") or []:
         text = (item.get("text") or "").strip()
         who = _assignee(item, r) if text else None
@@ -346,7 +392,7 @@ def action_events(r: dict, instance: str) -> list[dict]:
             "type": "action.assigned",
             "title": f"Action item for {name}: {text}"[:TITLE_MAX],
             "summary": meeting,
-            **({"sections": parts} if parts else {}),
+            "sections": _parts("", f"Action item: {_item(item)}")[:1],
             "people": [
                 {
                     **({"name": name} if name != address else {}),
@@ -384,6 +430,6 @@ def to_event(r: dict, instance: str) -> dict | None:
         "title": title(r),
         "summary": summary(r),
         **({"sections": parts} if parts else {}),
-        "people": people(r, instance),
+        "people": people(r, instance, owned=bool(parts)),
         "refs": refs(r, instance),
     }

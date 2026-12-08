@@ -305,11 +305,53 @@ class TestSections:
         assert not any("sensitive" in s for s in e["sections"])
         assert e["sections"] == grain.to_event(rec(summary=HEADED), "opsway")["sections"]
 
-    def test_notes_and_action_items_carry_the_same_sections(self):
+    def test_an_action_event_has_one_section_its_own_item(self):
+        """The notes event brings the meeting's sections; an item's event doesn't copy them."""
         notes = rec(kind="notes", summary=HEADED)
         [action] = grain.action_events(notes, "opsway")
-        assert action["sections"] == grain.to_event(notes, "opsway")["sections"]
+        assert action["sections"] == ["Action item: Book UAT (Kurt <kurtg@acme.example>)"]
+        assert action["sections"][0] in grain.to_event(notes, "opsway")["sections"]
         assert action["summary"].startswith("From the meeting: Quarterly planning review\nWhen: ")
+        long = [{"text": "Check it. " * 300, "assignee": {"email": "kurtg@acme.example"}}]
+        [e] = grain.action_events(rec(kind="notes", action_items=long), "opsway")
+        assert len(e["sections"]) == 1 and len(e["sections"][0]) <= grain.SECTION_MAX
+
+    def test_lengths_are_counted_as_mind_counts_them(self):
+        """Mind is JavaScript: an emoji is two units there, one character here."""
+        words = ["🚀🚀🚀🚀" for _ in range(200)]
+        text = " ".join(words)
+        assert len(text) <= grain.SECTION_MAX < grain._units(text)
+        got = grain.sections(rec(summary=text, action_items=[]))
+        assert len(got) > 1 and all(grain._units(s) <= grain.SECTION_MAX for s in got)
+        assert " ".join(got).split() == words
+
+    def test_a_cut_inside_a_long_word_never_halves_a_character(self):
+        word = "🚀" * 1_000
+        got = grain.sections(rec(summary=f"## Launch\n\n{word}", action_items=[]))
+        assert all(grain._units(s) <= grain.SECTION_MAX for s in got)
+        assert "".join(s.removeprefix("Launch\n") for s in got) == word
+        # An odd room: the cut steps back one unit, to between two characters.
+        odd = grain.sections(rec(summary=word, action_items=[]))
+        assert grain._units(odd[0]) == grain.SECTION_MAX - 1 and "".join(odd) == word
+        assert grain._head("a🚀", 2) == "a" and grain._head("a🚀", 3) == "a🚀"
+
+    def test_a_joined_list_over_the_limit_is_cut_at_a_line_not_its_one_full_stop(self):
+        """The last sentence end may be far back: a line break that keeps more wins."""
+        topics = [
+            f"## Topic {n}\n\nAgreed.\n"
+            + "\n".join(f"- point {n} {k} " + "x" * 40 for k in range(15))
+            for n in range(18)
+        ]
+        got = grain.sections(rec(summary="\n\n".join(topics), action_items=[]))
+        assert len(got) == grain.SECTIONS_MAX
+        cut = [s for s in got if "\n\nTopic " in s]
+        assert cut and all(len(s) > 1_000 for s in cut), "not cut back to 'Agreed.'"
+        assert all(s.split("\n")[-1].endswith("x" * 40) for s in cut), "whole lines"
+
+    def test_a_joined_text_with_no_sentence_or_line_is_cut_between_words(self):
+        assert grain._first("word " * 400, 1_299) == ("word " * 260).rstrip()
+        assert grain._first("One. " + "word " * 400, 1_299) == "One."
+        assert grain._first("short", 1_299) == "short"
 
 
 class TestOwner:
@@ -335,6 +377,15 @@ class TestOwner:
             ("vlee@example.com", "owner"),
             ("jdoe@example.com", "recorder"),
         ]
+
+    def test_a_recording_without_notes_has_a_recorder_and_no_owner(self):
+        """Nothing for Mind to give the owner's agent: an owner would wake it for an empty event."""
+        e = grain.to_event(rec(summary=None, action_items=[], notes_version=None), "opsway")
+        assert "sections" not in e
+        assert [(p["email"], p["part"]) for p in e["people"]][0] == (
+            "vlee@example.com", "recorder",
+        )
+        assert "owner" not in [p["part"] for p in e["people"]]
 
     def test_no_owner_without_one_or_without_an_address(self):
         for owner in (None, {"name": "Victor Lee"}):
