@@ -30,6 +30,7 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from . import participants
 from .auth import Impersonator
 from .config import Settings
 from .models import METADATA_HEADERS
@@ -169,7 +170,10 @@ class GmailClient:
         if self._settings.message_format == "metadata":
             # The allowlist only applies to metadata format; with full, Gmail
             # returns every header and metadataHeaders is ignored.
-            params += [("metadataHeaders", h) for h in METADATA_HEADERS]
+            wanted = list(METADATA_HEADERS)
+            if self._settings.excluded_participants:
+                wanted += [h for h in participants.PARTICIPANT_HEADERS if h not in wanted]
+            params += [("metadataHeaders", h) for h in wanted]
         return await self._call(
             user, "GET", f"/users/{user}/messages/{message_id}", params=params
         )
@@ -213,6 +217,21 @@ class GmailClient:
             "GET",
             f"/users/{user}/threads/{thread_id}",
             params=[("format", "full")],
+        )
+
+    async def get_thread_headers(
+        self, user: str, thread_id: str, headers: tuple[str, ...]
+    ) -> dict:
+        """A thread's headers, no body (format=metadata, allowed under either scope).
+
+        Reads headers of mail from before go-live, like get_thread, but only to
+        decide what not to publish (participants.py); nothing of it is published.
+        """
+        return await self._call(
+            user,
+            "GET",
+            f"/users/{user}/threads/{thread_id}",
+            params=[("format", "metadata"), *(("metadataHeaders", h) for h in headers)],
         )
 
     async def list_message_ids(

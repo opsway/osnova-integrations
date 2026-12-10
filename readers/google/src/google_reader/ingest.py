@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
-from . import bodies, metrics, threads
+from . import bodies, metrics, participants, threads
 from . import embed as embedmod
 from .config import Settings
 from .gmail import (
@@ -174,7 +174,7 @@ class Ingestor:
         # once per history entry.
         added_ids = list(dict.fromkeys(added_ids))
 
-        records = await self._fetch_metadata(email, added_ids)
+        records, excluded = await self._fetch_metadata(email, added_ids)
 
         if records:
             await self.publisher.publish_messages(records)
@@ -186,7 +186,7 @@ class Ingestor:
             email,
             history_id=checkpoint,
             newest_internal_date=_newest_date(records),
-            new_ids=[r.gmail_id for r in records],
+            new_ids=[r.gmail_id for r in records] + excluded,
         )
 
         return SyncResult(mailbox=email, ingested=len(records))
@@ -247,7 +247,9 @@ class Ingestor:
                 continue
             all_known_streak = 0
 
-            records = await self._fetch_metadata(email, unknown)
+            records, excluded = await self._fetch_metadata(email, unknown)
+            # Settled, so the next reconcile does not fetch them again.
+            fresh_ids.extend(excluded)
             if records:
                 # Only publish what is at or above the floor.
                 in_window = [
@@ -332,10 +334,14 @@ class Ingestor:
 
     # -- helpers ----------------------------------------------------------
 
-    async def _fetch_metadata(self, email: str, ids: list[str]) -> list[MessageRecord]:
-        """Fetch metadata for ids, concurrency-capped inside GmailClient."""
+    async def _fetch_metadata(
+        self, email: str, ids: list[str]
+    ) -> tuple[list[MessageRecord], list[str]]:
+        """Fetch metadata for ids, concurrency-capped inside GmailClient: the records to
+        publish, and the ids excluded for a participant (never published, never refetched)."""
         if not ids:
-            return []
+            return [], []
+        excluded: list[str] = []
 
         async def one(mid: str) -> MessageRecord | None:
             try:
@@ -345,6 +351,16 @@ class Ingestor:
                     # is a second request. See the constant for why at all.
                     metrics.emit(metrics.MESSAGES_SKIPPED, mailbox=email, reason="draft")
                     return None
+                thread = await self._thread(email, raw)
+                if participants.excluded(
+                    [raw, *((thread or {}).get("messages") or [])],
+                    self.settings.excluded_participants,
+                ):
+                    metrics.emit(
+                        metrics.MESSAGES_SKIPPED, mailbox=email, reason="excluded participant"
+                    )
+                    excluded.append(mid)
+                    return None
                 body = None
                 if self.settings.include_bodies:
                     body = bodies.extract(
@@ -352,7 +368,7 @@ class Ingestor:
                         max_chars=self.settings.max_body_chars,
                         strip_quotes=self.settings.strip_quoted_replies,
                     )
-                context, context_truncated = await self._thread_context(email, raw)
+                context, context_truncated = self._thread_context(email, raw, thread)
                 # A failure here fails the message, which the next reconcile
                 # retries: a record never goes out without its label names, or a
                 # consumer would miss a Private label.
@@ -378,7 +394,7 @@ class Ingestor:
         results = await asyncio.gather(*(one(i) for i in ids))
         records = [r for r in results if r is not None]
         await self._embed(email, records)
-        return records
+        return records, excluded
 
     async def _label_names(self, email: str, ids: list[str]) -> list[str]:
         """label_ids by name, in order.
@@ -443,10 +459,8 @@ class Ingestor:
         if truncated:
             metrics.emit(metrics.EMBED_TRUNCATED, truncated, mailbox=email)
 
-    async def _thread_context(
-        self, email: str, raw: dict
-    ) -> tuple[list[ThreadMessage], bool]:
-        """Fetch and assemble the thread's prior messages.
+    async def _thread(self, email: str, raw: dict) -> dict | None:
+        """The thread of a reply, when thread context or the participant exclusion needs it.
 
         Skipped entirely for a message that starts a thread: with no
         In-Reply-To and no References there is nothing earlier to fetch, and
@@ -455,29 +469,38 @@ class Ingestor:
         it means a standalone message never triggers a read of anything older
         than itself.
 
-        A failure here must not lose the message. Context is an enrichment; the
-        record without it is still a correct record, so a thread fetch that
-        throws degrades to no context and is counted, not raised.
+        With context off but exclusions set, only the thread's headers are read
+        (format=metadata). A failure must not lose the message when the thread
+        is only context: it degrades to none and is counted. With exclusions set
+        it raises instead, so the message is not published unchecked and the
+        next reconcile retries it.
         """
-        if not self.settings.thread_context_enabled:
-            return [], False
+        guarded = bool(self.settings.excluded_participants)
+        if not (self.settings.thread_context_enabled or guarded):
+            return None
 
         headers = {
             (h.get("name") or "").lower(): (h.get("value") or "")
             for h in (raw.get("payload") or {}).get("headers") or []
         }
         if not (headers.get("in-reply-to") or headers.get("references")):
-            return [], False
+            return None
 
         thread_id = raw.get("threadId")
         if not thread_id:
-            return [], False
+            return None
 
         try:
-            thread = await self.gmail.get_thread(email, thread_id)
+            if self.settings.thread_context_enabled:
+                return await self.gmail.get_thread(email, thread_id)
+            return await self.gmail.get_thread_headers(
+                email, thread_id, participants.PARTICIPANT_HEADERS
+            )
         except MailboxUnavailableError:
             raise
         except Exception as exc:  # noqa: BLE001
+            if guarded:
+                raise
             log.warning(
                 "thread context fetch failed",
                 mailbox=email,
@@ -486,8 +509,14 @@ class Ingestor:
                 error=str(exc),
             )
             metrics.emit(metrics.THREAD_CONTEXT_FAILED, mailbox=email)
-            return [], False
+            return None
 
+    def _thread_context(
+        self, email: str, raw: dict, thread: dict | None
+    ) -> tuple[list[ThreadMessage], bool]:
+        """The thread's prior messages, assembled within the context budget."""
+        if thread is None or not self.settings.thread_context_enabled:
+            return [], False
         context, truncated = threads.build_context(
             thread,
             current_gmail_id=raw["id"],

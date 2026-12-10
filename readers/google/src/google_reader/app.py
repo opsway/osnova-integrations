@@ -89,6 +89,8 @@ async def lifespan(app: FastAPI):
     _configure_logging(settings.log_level)
 
     deps.settings = settings
+    # How many, never which: the list itself names who we keep out.
+    log.info("participant exclusion", entries=len(settings.excluded_participants))
     deps.http = httpx.AsyncClient(
         timeout=httpx.Timeout(30.0, connect=10.0),
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=40),

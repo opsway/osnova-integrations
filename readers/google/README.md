@@ -57,6 +57,9 @@ siblings yields every sentence exactly once. Payloads over
 **This is the setting that reads pre-go-live mail** — a reply pulls its parents
 from whenever they were sent. See the Retention section and
 
+`EXCLUDED_EMAIL_PARTICIPANTS` reads a reply's parents too, headers only and with
+context off as well, to decide what not to publish; none of it is published.
+
 ## Labels by name
 
 Each record carries `label_ids` and, in the same order, `label_names`
@@ -293,6 +296,7 @@ between the credential and every mailbox in the domain.**
 | Allowlist (primary) | `MONITORED_MAILBOXES` (the settings file) | a comma-separated list of mailboxes: only these addresses are read; `*`: every mailbox in the domain, new accounts included |
 | Per-address veto | `EXCLUDED_MAILBOXES` | never read, whatever the allowlist says |
 | OU veto | `EXCLUDED_ORG_UNITS` | never read, matches nested OUs |
+| Participant exclusion | `EXCLUDED_EMAIL_PARTICIPANTS` | a message whose headers, or its thread's, name an entry (an address, or a domain and its subdomains) in From, Sender, To, Cc, Bcc or Reply-To is never extracted, embedded or published; counted as `messages_skipped` reason `excluded participant`. A failed thread fetch withholds the message until a reconcile succeeds. Headers only: a forward or an address in a body is not caught |
 
 The allowlist gates entry; the vetoes then override it. **A deny always beats an
 allow**, so a mistaken allowlist entry cannot resurrect an opted-out mailbox.

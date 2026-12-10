@@ -10,7 +10,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh
 load_settings google-reader ORG_ID BILLING_ACCOUNT WORKSPACE_DOMAIN WORKSPACE_CUSTOMER_ID \
   IDENTITY_PROJECT GRAPH_PROJECT TOPIC_PROJECT REGION FIRESTORE_LOCATION \
   EMBED_PROJECT DIRECTORY_ADMIN_EMAIL EXCLUDED_ORG_UNITS MONITORED_MAILBOXES EXCLUDED_MAILBOXES \
-  ALERT_EMAIL
+  ALERT_EMAIL EXCLUDED_EMAIL_PARTICIPANTS?
 
 # --- projects ---------------------------------------------------------------
 # IDENTITY_PROJECT is the blast radius: whoever can mint tokens there can read every mailbox

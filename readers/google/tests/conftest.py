@@ -117,6 +117,12 @@ class FakeGmail:
             raise self.thread_raises
         return self.threads.get(thread_id, {"id": thread_id, "messages": []})
 
+    async def get_thread_headers(self, user: str, thread_id: str, headers) -> dict:
+        self.calls.append(("get_thread_headers", thread_id))
+        if self.thread_raises is not None:
+            raise self.thread_raises
+        return self.threads.get(thread_id, {"id": thread_id, "messages": []})
+
     async def list_message_ids(
         self, user: str, *, page_token=None, max_results=500, label_ids=None, q=None
     ):

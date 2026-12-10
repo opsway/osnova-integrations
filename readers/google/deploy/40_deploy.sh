@@ -85,6 +85,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --set-env-vars="^|^EXCLUDED_ORG_UNITS=${EXCLUDED_ORG_UNITS}" \
   --set-env-vars="^|^EXCLUDED_MAILBOXES=${EXCLUDED_MAILBOXES}" \
   --set-env-vars="^|^MONITORED_MAILBOXES=${MONITORED_MAILBOXES}" \
+  --set-env-vars="^|^EXCLUDED_EMAIL_PARTICIPANTS=${EXCLUDED_EMAIL_PARTICIPANTS}" \
   --set-env-vars="INITIAL_BACKFILL_DAYS=${INITIAL_BACKFILL_DAYS}" \
   --set-env-vars="INCLUDE_BODIES=${INCLUDE_BODIES}" \
   --set-env-vars="MAX_BODY_CHARS=${MAX_BODY_CHARS}" \

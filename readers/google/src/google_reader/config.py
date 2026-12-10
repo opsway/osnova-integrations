@@ -5,6 +5,8 @@ from functools import lru_cache
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from . import participants
+
 # Gmail scopes. Which one is requested is decided by the INCLUDE_BODIES flag
 # below, and that flag is the single most consequential setting in this system.
 #
@@ -108,6 +110,11 @@ class Settings(BaseSettings):
     # cannot.
     excluded_mailboxes: str = ""
 
+    # Outside parties whose email is never published (participants.py): addresses or domains,
+    # comma-separated. Unlike the vetoes above this is about whom our mailboxes write to, not
+    # which mailboxes are read.
+    excluded_email_participants: str = ""
+
     # --- the privacy-defining setting -----------------------------------
     # False: gmail.metadata, headers only, bodies not obtainable.
     # True:  gmail.readonly, full message text published to the graph queue.
@@ -194,6 +201,10 @@ class Settings(BaseSettings):
         }
 
     @property
+    def excluded_participants(self) -> frozenset[str]:
+        return participants.parse(self.excluded_email_participants)
+
+    @property
     def monitored_mailbox_set(self) -> set[str]:
         return {
             m.strip().lower()
@@ -220,6 +231,7 @@ class Settings(BaseSettings):
                 "MONITORED_MAILBOXES is either `*` (the whole domain) or a list "
                 "of addresses, never both"
             )
+        participants.parse(self.excluded_email_participants)
         return self
 
     @property
