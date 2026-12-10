@@ -10,6 +10,9 @@
 # A second subscription on jira-changed, jira-changed-support, takes OSNOVA support
 # tickets to each client's own Mind, filtered to project SUPPORT_PROJECT on JIRA_SITE. Pub/Sub
 # can't change a subscription's filter: a new one is a delete and a create (the script says so).
+# Only the streams STREAMS names are subscribed (a second deployment, CONNECTOR=<name>: its own
+# subscriptions, e.g. email, calendar and grain alone); one it leaves out that exists is named,
+# for a person to delete.
 
 source "$(dirname "$0")/env.sh"
 require_gcloud
@@ -52,16 +55,28 @@ subscribe() {
   gcloud pubsub subscriptions add-iam-policy-binding "$sub" --project="$PROJECT" --member="$agent" --role="roles/pubsub.subscriber" >/dev/null
 }
 
-subscribe "$EMAIL_TOPIC" "$EMAIL_SUB" "$EMAIL_DEAD" "/push/email"
-subscribe "$JIRA_TOPIC" "$JIRA_SUB" "$JIRA_DEAD" "/push/jira"
-subscribe "$CALENDAR_TOPIC" "$CALENDAR_SUB" "$CALENDAR_DEAD" "/push/calendar"
-subscribe "$GRAIN_TOPIC" "$GRAIN_SUB" "$GRAIN_DEAD" "/push/grain"
-subscribe "$GITHUB_TOPIC" "$GITHUB_SUB" "$GITHUB_DEAD" "/push/github"
-subscribe "$ORC_TOPIC" "$ORC_SUB" "$ORC_DEAD" "/push/orc"
+# A stream STREAMS names is subscribed; one it leaves out is not, and if its subscription exists
+# (pushing to a service that now refuses it) the script says so.
+stream() {
+  local name="$1" sub="$3"
+  if streams_has "$name"; then
+    subscribe "${@:2}"
+  elif gcloud pubsub subscriptions describe "$sub" --project="$PROJECT" >/dev/null 2>&1; then
+    c_err "$sub exists, but STREAMS ($STREAMS) leaves out $name: delete it"
+  fi
+}
+
+c_step "$DEPLOYMENT: streams $STREAMS"
+stream email "$EMAIL_TOPIC" "$EMAIL_SUB" "$EMAIL_DEAD" "/push/email"
+stream jira "$JIRA_TOPIC" "$JIRA_SUB" "$JIRA_DEAD" "/push/jira"
+stream calendar "$CALENDAR_TOPIC" "$CALENDAR_SUB" "$CALENDAR_DEAD" "/push/calendar"
+stream grain "$GRAIN_TOPIC" "$GRAIN_SUB" "$GRAIN_DEAD" "/push/grain"
+stream github "$GITHUB_TOPIC" "$GITHUB_SUB" "$GITHUB_DEAD" "/push/github"
+stream orc "$ORC_TOPIC" "$ORC_SUB" "$ORC_DEAD" "/push/orc"
 # Only project SUPPORT_PROJECT's issues, comments and changes on JIRA_SITE: jira-sync's `uid`
 # attribute (jira:<site>:<kind>:<KEY>-…). The rest of jira-changed never reaches the service.
 support_filter=""
 for kind in issue comment change; do
   support_filter+="${support_filter:+ OR }hasPrefix(attributes.uid, \"jira:${JIRA_SITE}:${kind}:${SUPPORT_PROJECT}-\")"
 done
-subscribe "$JIRA_TOPIC" "$SUPPORT_SUB" "$SUPPORT_DEAD" "/push/jira-support" "$support_filter"
+stream jira-support "$JIRA_TOPIC" "$SUPPORT_SUB" "$SUPPORT_DEAD" "/push/jira-support" "$support_filter"
