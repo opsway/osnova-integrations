@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import orc, support
+from . import allowlist, orc, support
 
 
 class Settings(BaseSettings):
@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     support_project: str = "OSNOVA"
     # Seconds one client's Mind may take; clients are sent to at once, so this bounds the push.
     support_timeout: float = 20
+    # A deployment for another OSNOVA instance (allowlist.py): the people whose records it
+    # sends, comma-separated addresses; empty, every record (OpsWay's own deployment). And the
+    # streams it takes, comma-separated (allowlist.STREAMS); empty, every one.
+    mailboxes: str = ""
+    streams: str = ""
 
     @property
     def domains(self) -> tuple[str, ...]:
@@ -62,10 +67,24 @@ class Settings(BaseSettings):
     def support_clients(self) -> dict[str, support.Client]:
         return support.parse(self.support_instances, self.instance)
 
+    @property
+    def mailbox_list(self) -> frozenset[str]:
+        return allowlist.mailboxes(self.mailboxes)
+
+    @property
+    def stream_set(self) -> frozenset[str]:
+        return allowlist.streams(self.streams)
+
     @model_validator(mode="after")
     def _clients(self) -> Settings:
         # A wrong list stops the service at start, not at the first push.
-        support.parse(self.support_instances, self.instance)
+        clients = support.parse(self.support_instances, self.instance)
+        listed = allowlist.mailboxes(self.mailboxes)
+        allowlist.streams(self.streams)
+        if listed and clients:
+            # Support tickets go to clients' Minds from OpsWay's own deployment; one that lists
+            # its people sends only theirs.
+            raise ValueError("MAILBOXES and SUPPORT_INSTANCES can't both be set")
         return self
 
     @field_validator("orc_task_importance")

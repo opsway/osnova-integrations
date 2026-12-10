@@ -55,6 +55,8 @@ Mind serves one organization, so the organization appears in neither the path no
 ./deploy/50_subscriptions.sh  # the push subscriptions and their dead-letter topics, from now
 ```
 
+`CONNECTOR=<name>` before each runs a second deployment instead ("A second deployment", at the end).
+
 ### Support clients' tokens
 
 - **Every connector deploy needs every client listed in `SUPPORT_INSTANCES` to have an enabled
@@ -84,3 +86,48 @@ Not live until these have run, in order:
    its holder approves).
 5. Read the subscription back from `gcloud`.
 
+## A second deployment, for another OSNOVA instance
+
+The same code, deployed again under a name, feeds a different OSNOVA instance's Mind with a few
+people's records only. `CONNECTOR=vooha` names the deployment `osnova-connector-vooha`, read from
+its own settings file, `osnova-connector-vooha.env` (`settings.example/osnova-connector-vooha.env`),
+beside `osnova-connector.env`. Every name it owns in GCP is its own, the first deployment's with
+`-vooha` (`deploy/env.sh`, `connector_names`): the service and its image repo
+`osnova-connector-vooha`, the service accounts `osnova-connector-vooha` and
+`osnova-connector-vooha-pusher`, the token secret `osnova-mind-token-vooha`, the subscriptions
+`message-ingested-osnova-vooha`, `calendar-ingested-osnova-vooha`, `grain-ingested-osnova-vooha`
+and their `…-dead` topics. The scripts stop if a name left in the shell is OpsWay's own
+deployment's, or if a service account's name runs past 30 characters (set `RUNNER_SA` /
+`PUSH_SA`).
+
+**What it hears.** Its settings must list its people, `MAILBOXES` (comma-separated addresses,
+compared lower-cased), and its streams, `STREAMS` (`email,calendar,grain`):
+
+| Stream | Sent |
+|---|---|
+| Email | a record whose `mailbox` is listed; else 204, "not a listed mailbox" |
+| Calendar | a record whose `mailbox` is listed |
+| Grain | a recording where someone listed is its owner, a recorder, an attendee or invited; its action items only with it; else "no listed person took part" |
+| Jira, GitHub, ORC, support tickets | never: 204, "not this deployment's stream" (its subscriptions don't exist either) |
+
+Everything after the list applies as for OpsWay's (noise, Private, the calendar's private
+events). A listed person's email or meeting is sent whole, with whoever else is on it, and is
+readable across the receiving organization: Mind has no privacy screen. The service refuses to
+start with `MAILBOXES` and `SUPPORT_INSTANCES` both set, with an entry that isn't an address, or
+with a stream `allowlist.STREAMS` doesn't know; the deploy scripts refuse an empty `MAILBOXES`
+for a named deployment, and a stream other than email, calendar and grain beside a list. Empty
+`MAILBOXES` and every stream are the defaults: OpsWay's deployment is unchanged.
+
+**Deploying it**, from `connectors/osnova`, each script as above with the name:
+
+```
+CONNECTOR=vooha ./deploy/10_identity.sh
+CONNECTOR=vooha ./deploy/20_secret.sh       # osnova-mind-token-vooha: add its version from a file
+CONNECTOR=vooha ./deploy/40_deploy.sh       # twice on the very first deploy
+CONNECTOR=vooha ./deploy/50_subscriptions.sh
+```
+
+**Its token is that instance's Mind token**, issued by that OSNOVA's operator, and `MIND_URL` that
+instance's (`https://<its host>/mind`): never OpsWay's. Its subscriptions start from now: what the
+readers published before it is not sent. Adding a person is a new `MAILBOXES` and `40_deploy.sh`;
+the readers must already read that mailbox (readers/google) and Grain workspace (sync/grain).

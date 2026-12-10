@@ -3,28 +3,126 @@
 
 set -euo pipefail
 
-# The deployment's values (settings.example/osnova-connector.env, infra/settings.sh).
+c_step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+c_ok() { printf '\033[32m  ok\033[0m   %s\n' "$*"; }
+c_err() { printf '\033[31m  err\033[0m  %s\n' "$*" >&2; }
+
+# Which deployment. Unset: OpsWay's own, osnova-connector, from osnova-connector.env. Named
+# (CONNECTOR=vooha): a second deployment, for another OSNOVA instance, from its own settings file
+# (osnova-connector-vooha.env), with every name it owns in GCP its own (connector_names below:
+# osnova-connector-vooha, message-ingested-osnova-vooha, …), so it never touches the first's.
+# It must list its people (MAILBOXES) and its streams (STREAMS).
+export CONNECTOR="${CONNECTOR:-}"
+if [[ -n "$CONNECTOR" ]]; then
+  [[ "$CONNECTOR" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] \
+    || { c_err "CONNECTOR=$CONNECTOR: lower-case letters, digits and single dashes"; exit 1; }
+  SUFFIX="-${CONNECTOR}"
+else
+  SUFFIX=""
+fi
+export DEPLOYMENT="osnova-connector${SUFFIX}"
+
+# The deployment's values (settings.example/osnova-connector.env, osnova-connector-vooha.env,
+# infra/settings.sh). The streams every deployment can take, as the service names them
+# (src/osnova_connector/allowlist.py, STREAMS).
+ALL_STREAMS="email,jira,calendar,grain,github,orc,jira-support"
+# Only the streams whose records are some person's can be limited to a list of people.
+PERSONAL_STREAMS="email,calendar,grain"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh"
-load_settings osnova-connector PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
-  SUPPORT_INSTANCES ORC_TASK_CLIENTS
+if [[ -n "$CONNECTOR" ]]; then
+  # A second deployment sends a few people's records, never support tickets or ORC's.
+  unset SUPPORT_INSTANCES ORC_TASK_CLIENTS
+  load_settings "$DEPLOYMENT" PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
+    MAILBOXES STREAMS
+else
+  # OpsWay's own: everyone (MAILBOXES empty) and every stream, unless its file says otherwise.
+  unset MAILBOXES STREAMS
+  load_settings osnova-connector PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
+    SUPPORT_INSTANCES ORC_TASK_CLIENTS
+fi
+export SUPPORT_INSTANCES="${SUPPORT_INSTANCES:-}" ORC_TASK_CLIENTS="${ORC_TASK_CLIENTS:-}"
+export MAILBOXES="${MAILBOXES:-}" STREAMS="${STREAMS:-$ALL_STREAMS}"
+STREAMS="${STREAMS// /}"
 
 # PROJECT: where it runs, beside the topics it reads.
 # REGION: EU, as every reader: the records carry EU employees' email and work.
+# MAILBOXES: the people a deployment for another instance sends the records of, comma-separated
+# addresses (the service checks each); empty, everyone. STREAMS: the streams it subscribes to and
+# the service takes, comma-separated, from ALL_STREAMS.
 
-export SERVICE_NAME="${SERVICE_NAME:-osnova-connector}"
-export REPO_NAME="${REPO_NAME:-osnova-connector}"
+# streams_has <stream>: STREAMS names it.
+streams_has() { [[ ",${STREAMS}," == *",$1,"* ]]; }
+
+for stream in ${STREAMS//,/ }; do
+  [[ ",${ALL_STREAMS}," == *",${stream},"* ]] \
+    || { c_err "STREAMS: $stream is not one of $ALL_STREAMS"; exit 1; }
+  if [[ -n "${MAILBOXES// /}" && ",${PERSONAL_STREAMS}," != *",${stream},"* ]]; then
+    c_err "STREAMS: $stream with MAILBOXES set: a list of people takes only $PERSONAL_STREAMS"
+    exit 1
+  fi
+done
+if [[ -n "$CONNECTOR" && -z "${MAILBOXES// /}" ]]; then
+  c_err "$DEPLOYMENT: MAILBOXES is empty: a second deployment sends only its listed people's records"
+  exit 1
+fi
+if [[ -n "${MAILBOXES// /}" && -n "${SUPPORT_INSTANCES// /}" ]]; then
+  c_err "MAILBOXES and SUPPORT_INSTANCES can't both be set (the service refuses to start)"
+  exit 1
+fi
+
+# Every name a deployment owns in GCP, as "<variable> <name>", for a suffix ("" is OpsWay's own,
+# "-vooha" a second deployment's). Each may be overridden by its variable in the environment.
+#   SERVICE_NAME, REPO_NAME  the Cloud Run service and its image's Artifact Registry repo
+#   RUNNER_SA   its own identity: it reads nothing in GCP but its secret; it holds no key
+#   PUSH_SA     the identity Pub/Sub signs its pushes as (OIDC); the service checks it
+#   TOKEN_SECRET  the deployment's Mind token (mind_<sig>, no organization in it), in Secret
+#               Manager; an operator adds its version (20_secret.sh). A second deployment's is
+#               its own instance's Mind token
+#   *_SUB, *_DEAD  its push subscription on each topic, and that one's dead-letter topic
+connector_names() {
+  local x="$1"
+  cat <<NAMES
+SERVICE_NAME osnova-connector${x}
+REPO_NAME osnova-connector${x}
+RUNNER_SA osnova-connector${x}
+PUSH_SA osnova-connector${x}-pusher
+TOKEN_SECRET osnova-mind-token${x}
+EMAIL_SUB message-ingested-osnova${x}
+EMAIL_DEAD message-ingested-osnova${x}-dead
+JIRA_SUB jira-changed-osnova${x}
+JIRA_DEAD jira-changed-osnova${x}-dead
+CALENDAR_SUB calendar-ingested-osnova${x}
+CALENDAR_DEAD calendar-ingested-osnova${x}-dead
+GRAIN_SUB grain-ingested-osnova${x}
+GRAIN_DEAD grain-ingested-osnova${x}-dead
+GITHUB_SUB github-ingested-osnova${x}
+GITHUB_DEAD github-ingested-osnova${x}-dead
+ORC_SUB orc-ingested-osnova${x}
+ORC_DEAD orc-ingested-osnova${x}-dead
+SUPPORT_SUB jira-changed-support${x}
+SUPPORT_DEAD jira-changed-support${x}-dead
+NAMES
+}
+while read -r variable name; do
+  export "${variable}=${!variable:-$name}"
+done < <(connector_names "$SUFFIX")
+if [[ -n "$CONNECTOR" ]]; then
+  # A name left over in the shell from OpsWay's deployment would point this one at its resources.
+  while read -r variable name; do
+    [[ "${!variable}" != "$name" ]] \
+      || { c_err "$variable=$name is OpsWay's own deployment's: unset it for $DEPLOYMENT"; exit 1; }
+  done < <(connector_names "")
+fi
+for variable in RUNNER_SA PUSH_SA; do
+  # A service account's id: 6 to 30 characters (a long CONNECTOR name runs past it).
+  name="${!variable}"
+  (( ${#name} >= 6 && ${#name} <= 30 )) \
+    || { c_err "$variable=$name is not 6 to 30 characters: set $variable"; exit 1; }
+done
+
 export IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO_NAME}/${SERVICE_NAME}"
-
-# Its own identity: it reads nothing in GCP but its secret; it holds no key.
-export RUNNER_SA="${RUNNER_SA:-osnova-connector}"
 export RUNNER_SA_EMAIL="${RUNNER_SA}@${PROJECT}.iam.gserviceaccount.com"
-# The identity Pub/Sub signs its pushes as (OIDC); the service checks it.
-export PUSH_SA="${PUSH_SA:-osnova-connector-pusher}"
 export PUSH_SA_EMAIL="${PUSH_SA}@${PROJECT}.iam.gserviceaccount.com"
-
-# The deployment's Mind token (mind_<sig>, no organization in it), in Secret Manager; an
-# operator adds its version (20_secret.sh).
-export TOKEN_SECRET="${TOKEN_SECRET:-osnova-mind-token}"
 
 # MIND_URL: OSNOVA's Mind ingest. Mind serves one organization, so the organization is in
 # neither the path nor the token.
@@ -35,31 +133,19 @@ export TOKEN_SECRET="${TOKEN_SECRET:-osnova-mind-token}"
 # github-ingested, readers/orc publishes orc-ingested).
 export EMAIL_TOPIC="${EMAIL_TOPIC:-message-ingested}"
 export JIRA_TOPIC="${JIRA_TOPIC:-jira-changed}"
-export EMAIL_SUB="${EMAIL_SUB:-message-ingested-osnova}"
-export JIRA_SUB="${JIRA_SUB:-jira-changed-osnova}"
-export EMAIL_DEAD="${EMAIL_DEAD:-message-ingested-osnova-dead}"
-export JIRA_DEAD="${JIRA_DEAD:-jira-changed-osnova-dead}"
 # Calendar changes and "starting soon". This connector is the topic's
 # only consumer since the graph's calendar lane was retired.
 export CALENDAR_TOPIC="${CALENDAR_TOPIC:-calendar-ingested}"
-export CALENDAR_SUB="${CALENDAR_SUB:-calendar-ingested-osnova}"
-export CALENDAR_DEAD="${CALENDAR_DEAD:-calendar-ingested-osnova-dead}"
 # Grain recordings: recorded, and Grain's notes (sync/grain publishes grain-ingested, repo
 # `grain-changed`, which carried transcripts for the graph's agents, is retired.
 export GRAIN_TOPIC="${GRAIN_TOPIC:-grain-ingested}"
-export GRAIN_SUB="${GRAIN_SUB:-grain-ingested-osnova}"
-export GRAIN_DEAD="${GRAIN_DEAD:-grain-ingested-osnova-dead}"
 # GitHub: every webhook delivery of the example-github-reader App (readers/github publishes
 # github-ingested). This connector decides what is news.
 export GITHUB_TOPIC="${GITHUB_TOPIC:-github-ingested}"
-export GITHUB_SUB="${GITHUB_SUB:-github-ingested-osnova}"
-export GITHUB_DEAD="${GITHUB_DEAD:-github-ingested-osnova-dead}"
 # ORC: each organization with a trial on OpsWay's AI key, and each org token close to expiry,
 # every hour, and each task room's ended turn, every minute (readers/orc publishes orc-ingested). This connector decides
 # what is news.
 export ORC_TOPIC="${ORC_TOPIC:-orc-ingested}"
-export ORC_SUB="${ORC_SUB:-orc-ingested-osnova}"
-export ORC_DEAD="${ORC_DEAD:-orc-ingested-osnova-dead}"
 # An org token a newer one on the same environment outlives: "low" sends its alerts at
 # low importance, "drop" sends none.
 export ORC_SUPERSEDED_TOKENS="${ORC_SUPERSEDED_TOKENS:-low}"
@@ -71,8 +157,6 @@ export ORC_TASK_IMPORTANCE="${ORC_TASK_IMPORTANCE:-5}"
 # jira-changed, with its own dead letters, so a client's Mind being down never holds up
 # jira-changed-osnova. Filtered to project SUPPORT_PROJECT's issues, comments and changes on
 # JIRA_SITE (by the `uid` attribute jira-sync publishes); the connector decides by the labels.
-export SUPPORT_SUB="${SUPPORT_SUB:-jira-changed-support}"
-export SUPPORT_DEAD="${SUPPORT_DEAD:-jira-changed-support-dead}"
 export SUPPORT_PROJECT="${SUPPORT_PROJECT:-OSNOVA}"
 # The clients, comma-separated, each <key>:<domain>:<secret>: the instance key (a ticket's label
 # is osnova-<key>), its OSNOVA's host, and the Secret Manager secret holding its Mind token
@@ -97,9 +181,6 @@ support_clients() {
   done
 }
 
-c_step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
-c_ok() { printf '\033[32m  ok\033[0m   %s\n' "$*"; }
-c_err() { printf '\033[31m  err\033[0m  %s\n' "$*" >&2; }
 require_gcloud() {
   gcloud auth print-access-token >/dev/null 2>&1 || { c_err "gcloud isn't signed in: run gcloud auth login"; exit 1; }
 }

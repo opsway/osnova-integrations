@@ -50,6 +50,7 @@ ${OSNOVA_INTEGRATIONS_SETTINGS:-<this repo>/../osnova-integrations-deployment/se
   jira-sync.env           sync/jira
   grain-sync.env          sync/grain
   osnova-connector.env    connectors/osnova
+  osnova-connector-<name>.env  connectors/osnova, a second deployment (CONNECTOR=<name>)
 ```
 
 [`settings.example/`](settings.example) has every key with example values: copy

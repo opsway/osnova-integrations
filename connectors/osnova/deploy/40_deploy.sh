@@ -2,12 +2,14 @@
 # Build and deploy the connector to Cloud Run: private (no unauthenticated calls), its token from
 # Secret Manager, the push identity and audience it checks. Pub/Sub's pushes carry an OIDC token
 # Cloud Run checks at the edge, and the service checks again (src/osnova_connector/app.py).
+# CONNECTOR=<name> deploys a second deployment, for another OSNOVA instance (env.sh): its own
+# service, identities and token, the people it lists (MAILBOXES) and its streams (STREAMS).
 
 source "$(dirname "$0")/env.sh"
 require_gcloud
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-c_step "artifact registry"
+c_step "$DEPLOYMENT: artifact registry"
 if gcloud artifacts repositories describe "$REPO_NAME" --location="$REGION" --project="$PROJECT" >/dev/null 2>&1; then
   c_ok "repo $REPO_NAME exists"
 else
@@ -41,6 +43,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --set-env-vars="^|^ORC_TASK_CLIENTS=${ORC_TASK_CLIENTS}" \
   --set-env-vars="ORC_TASK_IMPORTANCE=${ORC_TASK_IMPORTANCE}" \
   --set-env-vars="^|^SUPPORT_INSTANCES=${SUPPORT_INSTANCES}" --set-env-vars="SUPPORT_PROJECT=${SUPPORT_PROJECT}" \
+  --set-env-vars="^|^MAILBOXES=${MAILBOXES}" --set-env-vars="^|^STREAMS=${STREAMS}" \
   --quiet
 url="$(service_url)"
 c_ok "deployed: $url"
@@ -49,4 +52,4 @@ c_step "the push identity may invoke it"
 gcloud run services add-iam-policy-binding "$SERVICE_NAME" --project="$PROJECT" --region="$REGION" \
   --member="serviceAccount:${PUSH_SA_EMAIL}" --role="roles/run.invoker" >/dev/null
 c_ok "$PUSH_SA → run.invoker"
-echo "  next: ./deploy/50_subscriptions.sh"
+echo "  next: ${CONNECTOR:+CONNECTOR=$CONNECTOR }./deploy/50_subscriptions.sh"

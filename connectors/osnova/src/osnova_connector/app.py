@@ -18,6 +18,9 @@ service as audience), decoded, mapped to an OSNOVA event and sent to Mind's inge
 deployment's Mind token (a support ticket: to its client's Mind, with that client's token).
 204: done with it, whatever became of it; 503: Mind didn't take it, so Pub/Sub tries again
 and, after its last try, dead-letters it. Logs carry outcomes only, never content.
+
+A deployment hears only its own streams (`STREAMS`), and one for another OSNOVA instance only its
+listed people's records (`MAILBOXES`, allowlist.py): anything else is 204, never sent.
 """
 
 from __future__ import annotations
@@ -38,13 +41,13 @@ from fastapi import FastAPI, Request, Response
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 
+from . import allowlist, support
 from . import email as email_map
 from . import gcal as calendar_map
 from . import github as github_map
 from . import grain as grain_map
 from . import jira as jira_map
 from . import orc as orc_map
-from . import support
 from .config import Settings
 
 log = structlog.get_logger("osnova_connector")
@@ -144,12 +147,20 @@ async def handle(
     kind: str, envelope: dict, s: Settings, client: httpx.AsyncClient | None = None
 ) -> tuple[int, str]:
     """One push: the status for Pub/Sub, and the outcome to log."""
+    listed = s.mailbox_list
+    refused = allowlist.stream_refusal(kind, s.stream_set, listed)
+    if refused:
+        return 204, refused
     try:
         record = decode(envelope)
     except (ValueError, OSError):
         record = None
     if not record:
         return 204, "not a record"
+    # Before any mapping: a deployment that lists its people sends no one else's record.
+    refused = allowlist.record_refusal(kind, record, listed)
+    if refused:
+        return 204, refused
     # Events a record brings beside its own (a meeting's action items, for direct asks).
     also: list[dict] = []
     if kind == "email":
@@ -252,6 +263,9 @@ async def handle_support(
     """One push of `jira-changed-support`: a support ticket's change to each client it is for
    503 when any of them didn't take it: Pub/Sub sends it again, and a client
     that did take it keeps one of each id. The outcome names instances, never a token."""
+    refused = allowlist.stream_refusal("jira-support", s.stream_set, s.mailbox_list)
+    if refused:
+        return 204, refused
     try:
         record = decode(envelope)
     except (ValueError, OSError):
@@ -354,4 +368,7 @@ async def healthz() -> dict:
         "mind_token": bool(get_settings().mind_token),
         # Each client's token is set (never the token itself).
         "support": {k: bool(support.token(c)) for k, c in get_settings().support_clients.items()},
+        # How many people a deployment for another instance lists (0: everyone), never who.
+        "mailboxes": len(get_settings().mailbox_list),
+        "streams": [k for k in allowlist.STREAMS if k in get_settings().stream_set],
     }
