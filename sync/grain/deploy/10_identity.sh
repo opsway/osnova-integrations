@@ -59,8 +59,8 @@ else
   echo "      a thinner listing is indistinguishable from deletions."
   echo
   echo "      A token that sees more than the last one will meet recordings the"
-  echo "      stream has never seen: run the one-off BASELINE_BEFORE execution"
-  echo "      (README, \"A one-off baseline\") before they publish as recorded."
+  echo "      stream has never seen: run a one-off BASELINE_BEFORE execution"
+  echo "      (README, \"A baseline date\") before they publish as recorded."
   echo
   echo "      Then pipe it in without a trailing newline:"
   echo "      pbpaste | tr -d '\\n' | gcloud secrets versions add ${GRAIN_TOKEN_SECRET_ID} \\"

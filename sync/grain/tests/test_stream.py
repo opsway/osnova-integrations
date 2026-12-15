@@ -230,7 +230,9 @@ class TestInTheRun:
         await run_ingest(sweep(dry_run=False), Stream(state, lambda r: None))
         assert state.seeded()
 
-    async def test_a_newly_restricted_recording_is_deleted_by_the_sweep(self, api):  # noqa: F811
+    async def test_skipping_restricted_a_newly_restricted_recording_is_deleted_by_the_sweep(
+            self, api):  # noqa: F811
+        # SKIP_RESTRICTED=true (the code's default): it leaves the listing, so it is gone.
         api([node(id="r1"), node(id="r2")])
         state, sent = MemoryState(seeded=True), []
         stream = Stream(state, sent.append)
@@ -238,6 +240,82 @@ class TestInTheRun:
         api([node(id="r1"), node(id="r2", share_state="restricted")])
         await run_ingest(sweep(dry_run=False, max_gone_share=0.9), stream)
         assert [(r["recording_id"], r["kind"]) for r in sent][-1] == ("r2", "deleted")
+
+
+class TestRestrictedSent:
+    """SKIP_RESTRICTED=false: every meeting goes to Mind, restricted ones included, and the
+    day it is turned on, BASELINE_BEFORE holds the older restricted ones back as history."""
+
+    CUT = "2026-12-15T00:00:00Z"
+    OLD = "2026-12-14T23:59:00Z"
+    NEW = "2026-12-15T10:00:00Z"
+
+    def kept(self, **kw):
+        return settings(skip_restricted=False, dry_run=False, **kw)
+
+    async def test_a_restricted_recording_is_published_like_any_other(self, api):  # noqa: F811
+        api([node(id="r1", share_state="restricted", start_datetime=self.NEW)])
+        state, sent = MemoryState(seeded=True), []
+        counts = await run_ingest(self.kept(baseline_before=self.CUT),
+                                  Stream(state, sent.append))
+        assert "restricted skipped" not in counts and counts["stream recorded"] == 1
+        [rec] = sent
+        assert (rec["recording_id"], rec["kind"], rec["share_state"]) == (
+            "r1", "recorded", "restricted")
+        # What Mind is told: the title, the people, Grain's notes — and still no transcript.
+        assert rec["title"] == RECORDING["title"]
+        assert {p.get("email") for p in rec["participants"]} >= {"vlee@example.com"}
+        assert rec["summary"] and rec["action_items"]
+        assert "SPOKEN" not in json.dumps(rec)
+
+    async def test_the_baseline_holds_older_restricted_recordings_back(self, api):  # noqa: F811
+        # The day it is turned on: a seeded stream that has skipped restricted recordings until
+        # now. Its sweep lists them all for the first time; only those on or after the cutoff
+        # are news, the rest is history, and nothing already remembered is touched.
+        listing = [node(id="public"),
+                   node(id="months-old", share_state="restricted"),
+                   node(id="last-night", share_state="restricted", start_datetime=self.OLD),
+                   node(id="today", share_state="restricted", start_datetime=self.NEW),
+                   node(id="at-the-cut", share_state="restricted", start_datetime=self.CUT)]
+        for run_settings in (sweep, settings):
+            api(listing)
+            before = build_record(settings(), node(id="public"), "recorded", NOW)
+            state = MemoryState({"public": {"version": before["version"],
+                                            "notes_version": before["notes_version"],
+                                            "deleted": False}}, seeded=True)
+            sent: list[dict] = []
+            counts = await run_ingest(
+                run_settings(skip_restricted=False, dry_run=False, baseline_before=self.CUT),
+                Stream(state, sent.append))
+            assert sorted((r["recording_id"], r["kind"]) for r in sent) == [
+                ("at-the-cut", "recorded"), ("today", "recorded")]
+            assert counts["stream baseline"] == 2 and "stream deleted" not in counts
+            for rid in ("months-old", "last-night"):
+                assert state.docs[rid]["baseline"] is True and state.docs[rid]["deleted"] is False
+
+    async def test_without_the_baseline_the_sweep_would_announce_them_all(self, api):  # noqa: F811
+        # Why BASELINE_BEFORE goes with the switch: the seeded sweep calls every one news.
+        api([node(id="months-old", share_state="restricted"),
+             node(id="today", share_state="restricted", start_datetime=self.NEW)])
+        state, sent = MemoryState(seeded=True), []
+        await run_ingest(sweep(skip_restricted=False, dry_run=False), Stream(state, sent.append))
+        assert sorted(r["recording_id"] for r in sent) == ["months-old", "today"]
+
+    async def test_a_newly_restricted_recording_is_updated_not_deleted(self, api):  # noqa: F811
+        api([node(id="r1"), node(id="r2")])
+        state, sent = MemoryState(seeded=True), []
+        stream = Stream(state, sent.append)
+        await run_ingest(sweep(skip_restricted=False, dry_run=False), stream)
+        assert [r["kind"] for r in sent] == ["recorded", "recorded"]
+        api([node(id="r1"), node(id="r2", share_state="restricted")])
+        counts = await run_ingest(sweep(skip_restricted=False, dry_run=False), stream)
+        assert "stream deleted" not in counts
+        assert [(r["recording_id"], r["kind"], r["share_state"]) for r in sent[2:]] == [
+            ("r2", "updated", "restricted")]
+        assert state.docs["r2"]["deleted"] is False
+        # And nothing more on the next sweep: the change is told once.
+        await run_ingest(sweep(skip_restricted=False, dry_run=False), stream)
+        assert len(sent) == 3
 
 
 class TestBaselineBefore:

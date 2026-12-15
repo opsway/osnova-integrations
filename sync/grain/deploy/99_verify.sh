@@ -54,14 +54,26 @@ s=json.load(sys.stdin)
 print(next((e.get('value','') for e in ${C}.get('env',[]) if e['name']=='$1'), ''))" <<<"$J" 2>/dev/null || echo ""
 }
 
+# Both are the settings' decisions: the job must hold exactly what the settings say.
+SKIP_SET=$(env_of SKIP_RESTRICTED)
+if [[ "$SKIP_SET" != "$SKIP_RESTRICTED" ]]; then
+  fail "SKIP_RESTRICTED is '${SKIP_SET}' on the job, '${SKIP_RESTRICTED}' in the settings — redeploy"
+elif [[ "$SKIP_SET" == "false" ]]; then
+  c_ok "SKIP_RESTRICTED=false, as the settings say — restricted recordings reach Mind too"
+else
+  c_ok "SKIP_RESTRICTED=${SKIP_SET}, as the settings say"
+fi
 SINCE_SET=$(env_of SINCE)
 BASELINE_SET=$(env_of BASELINE_BEFORE)
-if [[ -n "$BASELINE_SET" ]]; then
-  fail "BASELINE_BEFORE=${BASELINE_SET} is set on the job — a one-off for one execution;"
-  c_warn "left on, every hourly run silently swallows unseen recordings older than it."
-  c_warn "Redeploy with 40_deploy.sh, which does not carry it."
+if [[ "$BASELINE_SET" != "$BASELINE_BEFORE" ]]; then
+  fail "BASELINE_BEFORE is '${BASELINE_SET}' on the job, '${BASELINE_BEFORE}' in the settings —"
+  c_warn "a never-seen recording that started before the job's value is remembered silently."
+  c_warn "Redeploy with 40_deploy.sh, which sets the settings' value."
+elif [[ -n "$BASELINE_SET" ]]; then
+  c_ok "BASELINE_BEFORE=${BASELINE_SET}, as the settings say — a never-seen recording that"
+  c_ok "started before it is remembered silently, never announced as recorded"
 else
-  c_ok "no BASELINE_BEFORE on the job (a per-execution one-off)"
+  c_ok "no BASELINE_BEFORE on the job, as the settings say"
 fi
 LOOKBACK=$(env_of LOOKBACK_DAYS)
 if [[ -n "$SINCE_SET" ]]; then
