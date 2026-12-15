@@ -144,23 +144,29 @@ class Settings(BaseSettings):
     # nothing.
     since: str = ""
 
-    # A one-off, never left on the job: an ISO-8601 date (or datetime; a bare date is
-    # midnight UTC). When set, a recording the stream has never seen whose start is before
-    # it is remembered with its current digests and **not published** — the same silent
-    # baseline as go-live (stream.py, "No flood at go-live") — so it never arrives as
-    # `recorded`, while a later change to it publishes `updated` or `notes` as usual. An
-    # unseen recording on or after it, or with no start, is `recorded` as today.
+    # An ISO-8601 date (or datetime; a bare date is midnight UTC). When set, a recording the
+    # stream has never seen whose start is before it is remembered with its current digests
+    # and **not published** — the same silent baseline as go-live (stream.py, "No flood at
+    # go-live") — so it never arrives as `recorded`, while a later change to it publishes
+    # `updated` or `notes` as usual. An unseen recording on or after it, or with no start, is
+    # `recorded` as today.
     #
-    # It exists for a credential that suddenly sees more: the Workspace Access Token
-    # listed older recordings the personal token never could, and a seeded
-    # stream would have announced them all as news. Empty (the default) changes nothing.
+    # It exists for a stream that suddenly sees more of a seeded workspace, which would
+    # otherwise announce all of it as news: a credential with a wider reach (the Workspace
+    # Access Token listed older recordings the personal token never could), or a scope that
+    # widens (`SKIP_RESTRICTED` turned off). Passed for one execution, or set on the job from
+    # the settings with the date the scope widened, so the hourly runs and the nightly sweep
+    # all hold the history back. Empty (the default) changes nothing.
     baseline_before: str = ""
 
-    # Recordings whose `share_state` is `restricted` — shared with named people,
-    # not with the workspace. Skipped by default: this graph's read model is
-    # "everyone in the organisation", so mirroring a
-    # restricted recording's title and attendee list widens an audience the
-    # source deliberately narrowed.
+    # Recordings whose `share_state` is `restricted` — shared in Grain with named people,
+    # not with the workspace. Mind's audience is the whole organisation, so sending one
+    # widens an audience the source narrowed: its title, participants, summary and action
+    # items become readable by everyone (never its transcript, which nothing here fetches).
+    # Whether to do that is each deployment's decision, stated in its settings
+    # (deploy/env.sh requires it); skipped by default, so a run with no settings never
+    # widens anything. Skipped, a recording that becomes restricted leaves the listing and
+    # the sweep announces it `deleted`; kept, it stays, and the change is `updated`.
     skip_restricted: bool = True
 
     # The share of the expected set that may vanish in one run before it refuses

@@ -62,7 +62,18 @@ class TestDefaults:
         assert s().dry_run is True
 
     def test_restricted_recordings_are_skipped_by_default(self):
+        # A run with no settings widens no audience; a deployment that sends them says so.
         assert s().skip_restricted is True
+
+    def test_the_deployments_names_are_the_ones_read(self, monkeypatch):
+        # deploy/40_deploy.sh sets these two from the settings, under these names.
+        monkeypatch.setenv("SKIP_RESTRICTED", "false")
+        monkeypatch.setenv("BASELINE_BEFORE", "2026-12-15T00:00:00Z")
+        from datetime import UTC, datetime
+
+        st = s()
+        assert st.skip_restricted is False
+        assert st.baseline_cutoff == datetime(2026, 12, 15, tzinfo=UTC)
 
     def test_the_api_version_is_pinned(self):
         # An unpinned client changes behaviour when Grain ships rather than when

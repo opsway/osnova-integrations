@@ -12,8 +12,8 @@ link, Grain's own summary and action items, and the calendar invitation's id.
 
 **Kinds.** `recorded` (first time this stream sees a recording; its notes ride along when Grain
 has written them), `notes` (Grain's summary or action items appeared or changed later),
-`updated` (a stored field moved: a title, a time, the participants) and `deleted` (gone from a
-full listing, or newly restricted). The stream publishes every fact change; consumers filter
+`updated` (a stored field moved: a title, a time, the participants, the share state) and
+`deleted` (gone from a full listing). The stream publishes every fact change; consumers filter
 (the connector takes `recorded` and `notes`). A kind is a contract: a consumer ignores kinds it
 does not know.
 
@@ -23,18 +23,23 @@ recording it lists is a silent baseline: its digests are remembered and nothing 
 (While the graph existed, a recording the graph did not hold yet was published even before
 seeding; with the graph gone there is nothing to tell history from news until the sweep.)
 
-**A one-off baseline for what a credential newly sees.** `BASELINE_BEFORE` (an ISO date,
-empty by default) makes the same silent baseline of a recording the stream has never seen
-whose start is before that date, on any run, seeded or not: its digests are remembered,
-nothing is published, and its later changes publish as usual. It is set per execution
-(`gcloud run jobs execute --update-env-vars`), never on the job: the Workspace Access Token
- listed older recordings the personal token could not, and they are history.
+**A baseline date for what the stream newly sees.** `BASELINE_BEFORE` (an ISO date, empty by
+default) makes the same silent baseline of a recording the stream has never seen whose start is
+before that date, on any run, seeded or not: its digests are remembered, nothing is published,
+and its later changes publish as usual. It is for a seeded stream that suddenly sees more — the
+Workspace Access Token listed older recordings the personal token could not; restricted
+recordings let in by `SKIP_RESTRICTED=false` — whose older recordings are history. Passed for
+one execution (`gcloud run jobs execute --update-env-vars`), or set on the job from the
+settings, so every scheduled run holds that history back.
 
 **Deletions come from the state.** On a full listing, a recording remembered and not deleted
-that the listing no longer holds (deleted in Grain, or newly restricted) is `deleted`. If more
-than `MAX_GONE_SHARE` of what is remembered vanished at once, the run halts instead: a
-workspace token downgraded to personal scope lists a handful and every other recording would
-read as deleted (§5.7 guardrail 2, which used to count the graph's meetings).
+that the listing no longer holds is `deleted`: deleted in Grain, or — only where
+`SKIP_RESTRICTED` drops restricted recordings from the listing — newly restricted. With them
+kept, a recording that becomes restricted is still listed, and its new share state is
+`updated`, not a deletion. If more than `MAX_GONE_SHARE` of what is remembered vanished at
+once, the run halts instead: a workspace token downgraded to personal scope lists a handful and
+every other recording would read as deleted (§5.7 guardrail 2, which used to count the graph's
+meetings).
 
 **State** is one Firestore document per recording, in grain-sync's own project: the digests
 last published (`version`, `notes_version`) and nothing else — no title, no summary, no
@@ -344,7 +349,8 @@ def plan(s: Settings, nodes: list[dict[str, Any]], *, state: dict[str, dict[str,
          now: datetime) -> Plan:
     """What to publish and what to remember. Pure: the caller reads and writes the state.
 
-    `nodes` are the recordings this run listed and kept (restricted ones already dropped);
+    `nodes` are the recordings this run listed and kept (restricted ones already dropped where
+    `SKIP_RESTRICTED` is on);
     `held_uids` the meetings to treat as history while unseeded (every listed one, since the
     graph's retirement); `gone_uids` the meeting uids a full listing found absent.
     `BASELINE_BEFORE` (`s.baseline_cutoff`) also makes history of a never-seen recording

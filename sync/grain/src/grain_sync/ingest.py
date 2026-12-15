@@ -523,7 +523,8 @@ def _material(m: Meeting) -> dict[str, Any]:
 
 async def list_recordings(settings: Settings) -> tuple[list[dict[str, Any]], bool, dict]:
     """The recordings this run may tell anyone about, whether the listing was
-    windowed, and counts. Restricted recordings never leave here."""
+    windowed, and counts. Restricted recordings leave here only with
+    `SKIP_RESTRICTED` off."""
     counts: dict[str, int] = {}
     async with GrainClient(settings.grain_token,
                            base_url=settings.grain_base_url,
@@ -550,7 +551,8 @@ async def list_recordings(settings: Settings) -> tuple[list[dict[str, Any]], boo
             continue
         if settings.skip_restricted and (node.get("share_state") == "restricted"):
             # The source narrowed this recording's audience to named people;
-            # Mind's audience is the organisation.
+            # Mind's audience is the organisation. Sending it anyway is the
+            # deployment's decision (config.py, `skip_restricted`).
             skipped_restricted += 1
             continue
         kept.append(node)

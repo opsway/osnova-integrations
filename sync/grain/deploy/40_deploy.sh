@@ -44,9 +44,23 @@ gcloud firestore databases describe --database="$STREAM_DATABASE" --project="$PR
 c_ok "stream: ${INGESTED_TOPIC} → ${INGESTED_SUB}, state in ${STREAM_DATABASE}"
 c_ok "unseeded, it publishes nothing for history: the first full sweep seeds it silently"
 
-if [[ "$SKIP_RESTRICTED" != "true" ]]; then
-  c_warn "SKIP_RESTRICTED=false — recordings shared with named people will reach"
-  c_warn "OSNOVA's Mind, which the whole organisation's agents read."
+case "$SKIP_RESTRICTED" in
+  true)  c_ok "SKIP_RESTRICTED=true — recordings shared with named people stay out of Mind" ;;
+  false) c_warn "SKIP_RESTRICTED=false — recordings shared with named people reach OSNOVA's Mind"
+         c_warn "too: their title, participants, summary and action items, readable by the"
+         c_warn "whole organisation (never the transcript)." ;;
+  *)     c_err "SKIP_RESTRICTED is '${SKIP_RESTRICTED}' in the settings — set true or false"
+         exit 1 ;;
+esac
+if [[ -n "$BASELINE_BEFORE" ]]; then
+  # The job refuses a value that is not a date at start-up, so every run would fail: refuse here.
+  python3 -c 'import sys, datetime
+datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))' "$BASELINE_BEFORE" \
+    2>/dev/null || {
+    c_err "BASELINE_BEFORE='${BASELINE_BEFORE}' is not an ISO-8601 date (2026-11-01, 2026-11-01T00:00:00Z)"
+    exit 1; }
+  c_warn "BASELINE_BEFORE=${BASELINE_BEFORE} — on every run, a recording the stream has never"
+  c_warn "seen that started before it is remembered silently, never announced as recorded."
 fi
 if [[ -n "$SINCE" ]]; then
   c_warn "SINCE=${SINCE} — a fixed window on the job itself. Nothing outside it is"
@@ -80,8 +94,9 @@ ARGS=(
   --set-env-vars="STREAM_DATABASE=${STREAM_DATABASE}"
   # --set-env-vars and --set-secrets replace the job's whole environment and
   # secret set, so MCP_URL, GRAPH_PROJECT_ID, CHANGED_TOPIC, FULL, FLEET_* and
-  # the Fleet App key go with this deploy — and so would a BASELINE_BEFORE left
-  # on the job: it is a per-execution one-off and deliberately not set here.
+  # the Fleet App key go with this deploy, and every value the job keeps must be
+  # listed here: BASELINE_BEFORE is the settings' (empty clears it).
+  --set-env-vars="BASELINE_BEFORE=${BASELINE_BEFORE}"
   --set-env-vars="DRY_RUN=${DRY_RUN}"
   --set-env-vars="LOOKBACK_DAYS=${LOOKBACK_DAYS}"
   --set-env-vars="SINCE=${SINCE}"

@@ -5,7 +5,7 @@ set -euo pipefail
 # The deployment's values (settings.example/grain-sync.env, infra/settings.sh).
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh"
 load_settings grain-sync ORG_ID BILLING_ACCOUNT PROJECT TOPIC_PROJECT REGION \
-  GRAIN_WORKSPACE JIRA_SITE STREAM_LOCATION NOT_PEOPLE
+  GRAIN_WORKSPACE JIRA_SITE STREAM_LOCATION NOT_PEOPLE SKIP_RESTRICTED BASELINE_BEFORE?
 
 # --- projects ----------------------------------------------------------------
 # PROJECT is shared by every source sync, not one project per source: a project per
@@ -38,13 +38,21 @@ export GRAIN_API_VERSION="${GRAIN_API_VERSION:-2026-10-01}"
 # NOTE: there is deliberately no MEETINGS or PROJECTS variable. Scope is every
 # recording the workspace token can see, because a meeting's project is a fact no
 # source states — Grain has no project field and the title is prose.
-# What *is* filtered is `restricted` recordings, below.
+# What *may* be filtered is `restricted` recordings, below.
 
-# Recordings shared with named people rather than with the workspace. Skipped:
-# this graph's read model is everyone in the organisation, so
-# mirroring a restricted recording's title and attendee list widens an audience
-# the source deliberately narrowed.
-export SKIP_RESTRICTED="${SKIP_RESTRICTED:-true}"
+# SKIP_RESTRICTED, from the settings and required there (true or false): whether
+# recordings shared in Grain with named people rather than with the workspace stay
+# out of Mind. Mind's audience is the whole organisation, so `false` makes such a
+# recording's title, participants, summary and action items readable by everyone
+# in it (never the transcript). The deployment's decision, so no default here.
+#
+# BASELINE_BEFORE, from the settings, may be empty: an ISO date. A recording the
+# stream has never seen that started before it is remembered silently rather than
+# published as `recorded` (README, "A baseline date"). Set when the stream starts
+# seeing more of a seeded workspace — `SKIP_RESTRICTED` turned off — to the date it
+# did, so no scheduled run, hourly or the sweep, announces the older ones as news.
+# A one-off for one execution is still `gcloud run jobs execute
+# --update-env-vars=BASELINE_BEFORE=…`.
 
 # --- destination -------------------------------------------------------------
 # No grain-changed and no observer subscription: they carried the transcript for
@@ -95,11 +103,6 @@ export LOOKBACK_DAYS="${LOOKBACK_DAYS:-7}"
 # An explicit ISO-8601 lower bound, overriding LOOKBACK_DAYS. For a deliberate
 # one-off. Like any windowed run, it announces no deletion.
 export SINCE="${SINCE:-}"
-
-# There is deliberately no BASELINE_BEFORE here: it is a one-off passed to a single
-# execution (`gcloud run jobs execute --update-env-vars=BASELINE_BEFORE=…`), never
-# set on the job — 40_deploy.sh does not carry it and 99_verify.sh fails if it is
-# set. README, "A one-off baseline".
 
 # --- schedule ----------------------------------------------------------------
 # Hourly. Not chosen for cost — a full run is ~9 of the 18,000 requests an hour

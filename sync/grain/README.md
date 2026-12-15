@@ -21,8 +21,8 @@ change and each consumer filters. Its consumer today is
 |---|---|
 | `recorded` | the first time the stream sees a recording; Grain's notes ride along when it has written them |
 | `notes` | Grain's summary or action items appeared, or changed, after that (`notes_first` says which) |
-| `updated` | a stored field moved — title, time, participants (a digest, `version`) |
-| `deleted` | gone from a full listing, or newly restricted |
+| `updated` | a stored field moved — title, time, participants, share state (a digest, `version`) |
+| `deleted` | gone from a full listing: deleted in Grain, or newly restricted where `SKIP_RESTRICTED=true` |
 
 **The record** (`stream.build_record`): recording id and uid (`grain:<ws>:meeting:<id>`), title,
 start/end, duration, the Grain link, the owner (first recorder) and recorders,
@@ -34,7 +34,8 @@ tags, the calendar invitation's `ical_uid` and scheduled window, Grain's AI
 summary and action items, and `notes_version` (a digest of the summary and each
 item's text and assignee — ticking an item off is not new notes). **Never the
 transcript, highlights or the recording verbatim**; `tests/test_stream.py`
-fails if any reaches it. Restricted recordings never reach it.
+fails if any reaches it. Restricted recordings reach it only with
+`SKIP_RESTRICTED=false` (Configuration).
 
 **No flood at go-live.** The stream remembers, per recording, the digests it
 last published, in a Firestore database of its own (`grain-ingest` in
@@ -45,7 +46,10 @@ recording it has never seen is `recorded`. State is written only after every
 publish is confirmed; a retry republishes the same event ids and Mind keeps one.
 
 **Deletions come from the state.** On the sweep, a remembered recording the
-listing no longer holds (deleted, or newly restricted) is `deleted`. If more than
+listing no longer holds is `deleted`: deleted in Grain, or newly restricted where
+`SKIP_RESTRICTED=true` drops restricted recordings from the listing. With
+`SKIP_RESTRICTED=false` a recording that becomes restricted is still listed, and
+its new share state is `updated`, not a deletion. If more than
 `MAX_GONE_SHARE` (25%) vanished at once the run halts and publishes nothing — the
 shape of a workspace token downgraded to personal scope.
 
@@ -58,7 +62,11 @@ Mind joins the recording to the meeting.
 times, participants' names and addresses (internal and external — clients,
 candidates, vendors), the recording link, and Grain's AI summary and action
 items, which paraphrase what was said. Not the transcript. Restricted recordings
-never leave the sync. Recordings Grain classifies `sensitive` are sent, flagged
+(shared in Grain with named people only) are sent too with `SKIP_RESTRICTED=false`,
+as OpsWay's deployment has it since 2026-12-15: the people a recording was shared
+with are then no longer the limit, and everyone in the organization's OSNOVA can
+read its title, participants, summary and action items in Mind, though not the
+transcript. Recordings Grain classifies `sensitive` are sent, flagged
 with the names of the rules that matched; Mind has no privacy screen: it keeps up
 to 1,500 characters of every event it is sent (the text, else its summary),
 readable across the organization. The DPIA, the staff notice and the third-party
@@ -82,13 +90,21 @@ kept being answered by inference when the raw response was one call away.
 for a deliberate one-off. Neither a windowed run nor a `SINCE` run announces a
 deletion.
 
-`BASELINE_BEFORE` is empty, and stays empty on the job; see below.
+`SKIP_RESTRICTED` (settings, required: `true` or `false`) decides whether
+recordings Grain shares with named people only (`share_state: restricted`) reach
+Mind. `true` skips them (the run counts them as `restricted skipped`), and one
+that becomes restricted leaves the listing, so the sweep announces it `deleted`.
+`false` sends them like any other, and one that becomes restricted stays listed
+and is `updated`. Turning it off on a seeded stream needs `BASELINE_BEFORE` set
+to that day, or the next sweep announces every older restricted recording as
+`recorded`.
 
-### A one-off baseline: `BASELINE_BEFORE`
+### A baseline date: `BASELINE_BEFORE`
 
-When a credential suddenly sees more — the Workspace Access Token listed older
-recordings the personal token never could — a seeded stream would announce every
-one of them as `recorded`. `BASELINE_BEFORE=<ISO date>` (a bare date is midnight
+When a seeded stream suddenly sees more — the Workspace Access Token listed older
+recordings the personal token never could; `SKIP_RESTRICTED=false` lets restricted
+recordings in — it would announce every one of them as `recorded`.
+`BASELINE_BEFORE=<ISO date>` (a bare date is midnight
 UTC) makes a recording the stream has **never seen** and that **started before**
 that date a silent baseline, exactly like go-live: its current digests are
 remembered and nothing is published, so it never arrives as `recorded`, while a
@@ -99,9 +115,11 @@ It works on any run, windowed or sweep; a dry run reports `would_baseline` and
 real run writes the baselines with the rest of the state, after every publish is
 confirmed.
 
-It is a **one-off**, passed for a single execution and never set on the job
-(`99_verify.sh` fails if it is; `40_deploy.sh` replaces the job's environment and
-does not carry it):
+It comes from the settings (`grain-sync.env`; empty is allowed) and `40_deploy.sh`
+sets it on the job, so every scheduled run, the hourly ones and the sweep, holds
+that history back; `99_verify.sh` fails when the job's value is not the settings'.
+While it is set, a recording that first appears later with an older start is
+history too. For a single execution instead:
 
     gcloud run jobs execute grain-sync --region=europe-west1 --project=example-sync \
       --update-env-vars=BASELINE_BEFORE=2026-11-01,LOOKBACK_DAYS=0,DRY_RUN=true --wait

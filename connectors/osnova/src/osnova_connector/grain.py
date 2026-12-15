@@ -45,8 +45,9 @@ name) is an event of its own, `action.assigned`:
 Never the transcript: the record carries none. Every recording goes, including those Grain
 classifies `sensitive`: the event says so, with the names of the rules that matched. Mind has no
 privacy screen: it keeps up to 1,500 characters of every event it is sent (the text, else its
-summary), readable across the organization; what must stay private is never sent (a restricted
-recording).
+summary), readable across the organization. A recording Grain shares with named people only
+(`restricted`) reaches this connector only where grain-sync's `SKIP_RESTRICTED` is false, and is
+then sent like any other.
 """
 
 from __future__ import annotations
