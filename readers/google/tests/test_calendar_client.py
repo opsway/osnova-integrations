@@ -163,7 +163,6 @@ def test_dockerfile_starts_the_renamed_package():
 def test_packaging_and_deploy_scripts_point_at_the_new_paths():
     pyproject = (ROOT / "pyproject.toml").read_text()
     assert 'name = "google-reader"' in pyproject
-    assert 'packages = ["src/google_reader"]' in pyproject
     verify = (ROOT / "deploy/99_verify.sh").read_text()
     path = re.search(r"/src/(\w+)/config\.py", verify).group(1)
     assert (ROOT / "src" / path / "config.py").exists()

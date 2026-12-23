@@ -248,10 +248,8 @@ deploy/
 ## Local development
 
 ```bash
-uv venv --python 3.12
-uv pip install -e ".[dev]"
 cp .env.example .env
-.venv/bin/python -m pytest -q
+uv run --locked --extra dev python -m pytest -q
 ```
 
 Tests need no GCP credentials — the whole ingest path runs against in-memory

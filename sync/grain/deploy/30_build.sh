@@ -20,7 +20,7 @@ c_step "tests before build"
     -u TOPIC_PROJECT_ID -u INGESTED_TOPIC -u DRY_RUN -u SINCE -u BASELINE_BEFORE \
     -u SKIP_RESTRICTED -u LOG_LEVEL -u JIRA_SITE -u LOOKBACK_DAYS -u DIAGNOSE_RECORDINGS \
     -u NOT_PEOPLE \
-    uv run --extra dev pytest -q ) || { c_err "tests failed — not building"; exit 1; }
+    uv run --locked --extra dev pytest -q ) || { c_err "tests failed — not building"; exit 1; }
 c_ok "suite green"
 
 c_step "build (linux/amd64)"

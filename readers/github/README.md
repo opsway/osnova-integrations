@@ -83,6 +83,6 @@ from now (no history).
 ## Running the tests
 
 ```
-uv run --extra dev python -m pytest -q
-uv run --extra dev ruff check .
+uv run --locked --extra dev python -m pytest -q
+uv run --locked --extra dev ruff check .
 ```

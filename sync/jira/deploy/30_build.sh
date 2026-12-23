@@ -20,7 +20,7 @@ c_step "tests before build"
     -u JIRA_API_KEY -u TOPIC_PROJECT_ID -u CHANGED_TOPIC -u DRY_RUN \
     -u STATE_BUCKET -u STATE_OBJECT -u BASELINE_LOOKBACK_MINUTES \
     -u MODELS -u BATCH_SIZE -u LOG_LEVEL \
-    uv run --extra dev pytest -q ) || { c_err "tests failed — not building"; exit 1; }
+    uv run --locked --extra dev pytest -q ) || { c_err "tests failed — not building"; exit 1; }
 c_ok "suite green"
 
 c_step "build (linux/amd64)"

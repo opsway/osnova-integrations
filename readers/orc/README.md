@@ -181,9 +181,9 @@ that is over or at 80 % today, once.
 
 ```bash
 cp .env.example .env     # ORC_TOKEN: a platform admin's PAT
-uv run --extra dev python -m pytest -q
-uv run python -m orc_reader          # orc-reader: the three reports
-uv run python -m orc_reader tasks    # orc-task-reader: the task events feed
+uv run --locked --extra dev python -m pytest -q
+PYTHONPATH=src uv run --locked python -m orc_reader          # orc-reader: the three reports
+PYTHONPATH=src uv run --locked python -m orc_reader tasks    # orc-task-reader: the task events feed
 ```
 
 `DRY_RUN=true` (the default) reads ORC and logs, per organization in scope, its id, days left and
