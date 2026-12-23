@@ -26,6 +26,10 @@ updates:
       python-packages:
         patterns: ["*"]
         update-types: [minor, patch]
+      # One flaw is one PR, not one per package.
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
   # The images' Python and uv, pinned by digest: each bump brings Debian's patches too.
   - package-ecosystem: docker
     directories:

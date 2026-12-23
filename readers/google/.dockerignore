@@ -1,0 +1,6 @@
+# Only what the image needs: never bytecode, a virtualenv or a .env from a laptop.
+*
+!pyproject.toml
+!uv.lock
+!src
+**/__pycache__

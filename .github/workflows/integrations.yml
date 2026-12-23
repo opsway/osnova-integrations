@@ -41,5 +41,10 @@ jobs:
       - name: pytest
         working-directory: ${{ matrix.package }}
         run: uv run --locked --extra dev python -m pytest -q
-      - name: image (no push)
-        run: docker build ${{ matrix.package }}
+      - name: image (no push), and its code loads in it
+        run: |
+          docker build -t image ${{ matrix.package }}
+          docker run --rm --entrypoint sh image -ec 'cd src
+            for f in */app.py */__main__.py; do
+              [ ! -f "$f" ] || python -c "import $(echo "${f%.py}" | tr / .)"
+            done'
