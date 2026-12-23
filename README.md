@@ -67,13 +67,17 @@ settings: `DRY_RUN=false ./deploy/40_deploy.sh`.
 
 ## Working on it
 
-Each package is its own `uv` project (`readers/*` and `sync/*` share the root
-workspace lock; `connectors/osnova` has its own). Inside a package:
+Each package is its own `uv` project with its own `uv.lock`, which its image, CI and
+local runs all install from. Inside a package:
 
 ```sh
-uv run --extra dev python -m pytest -q
-uv run --extra dev ruff check .
+uv run --locked --extra dev python -m pytest -q
+uv run --locked --extra dev ruff check .
 ```
+
+After changing a dependency in `pyproject.toml`, run `uv lock` there and commit both
+files: `--locked`, in CI and in each Dockerfile, fails when they don't match. Dependabot
+proposes newer versions weekly (`.github/dependabot.yml`).
 
 That is what `.github/workflows/integrations.yml` runs on every pull request. No
 suite needs credentials: every one uses fakes and fixtures. Every component

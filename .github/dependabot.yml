@@ -1,0 +1,61 @@
+# One entry per ecosystem over every package: a group then moves the same version in every
+# package in one PR. Majors come one by one.
+#
+# Cooldown: a release is proposed only once it has been out a week (two for a major). A
+# hijacked package is usually caught and pulled within days, before it reaches a PR here.
+# Security updates skip the cooldown.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directories:
+      - /readers/google
+      - /readers/github
+      - /readers/orc
+      - /sync/jira
+      - /sync/grain
+      - /connectors/osnova
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    # What the packages bring with them too, or it would never move.
+    allow:
+      - dependency-type: all
+    groups:
+      python-packages:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      # One flaw is one PR, not one per package.
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  # The images' Python and uv, pinned by digest: each bump brings Debian's patches too.
+  - package-ecosystem: docker
+    directories:
+      - /readers/google
+      - /readers/github
+      - /readers/orc
+      - /sync/jira
+      - /sync/grain
+      - /connectors/osnova
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # The images stay on Python 3.12: a new Python is moved to by hand.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
