@@ -55,9 +55,9 @@ Created once by an organization owner, at
 | Name | `example-github-reader` |
 | Homepage URL | this repository's URL |
 | Webhook | active; URL `<service URL>/github/events` (`deploy/20_deploy.sh` prints it); a random secret (`openssl rand -hex 32`) |
-| Repository permissions | Actions, Checks, Contents, Issues, Metadata, Pull requests: **read-only** |
+| Repository permissions | Actions, Checks, Contents, Dependabot alerts, Issues, Metadata, Pull requests: **read-only** |
 | Organization permissions | Members: **read-only** |
-| Events | Push, Pull request, Pull request review, Pull request review comment, Issues, Issue comment, Workflow run, Release, Repository |
+| Events | Push, Pull request, Pull request review, Pull request review comment, Issues, Issue comment, Dependabot alert, Workflow run, Release, Repository |
 | Where it can be installed | Only on this account |
 
 Then install it on that organization with **All repositories**, and put the App's id in `APP_ID`.

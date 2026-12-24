@@ -386,6 +386,60 @@ class TestIssues:
         assert ev(rec("issues", {"action": "labeled", "issue": issue})) is None
         assert ev(rec("issues", {"action": "opened", "issue": issue, "sender": BOT})) is None
 
+    def test_opened_with_the_security_label_is_a_security_alert(self):
+        issue = {"number": 4, "title": "Zitadel 4.19.5", "user": BOT, "body": "Move to 4.23.2.",
+                 "labels": [{"name": "security"}], "updated_at": "2026-11-04T10:00:00Z"}
+        e = ev(rec("issues", {"action": "opened", "issue": issue, "sender": BOT}))
+        every_uid_is_one(e)
+        assert e["type"] == "security-alert"
+        assert e["refs"][0]["uid"] == "github:github.com:issue:R_kgDOabc#4"
+        e = ev(rec("issues", {"action": "closed", "issue": issue, "sender": BOT}))
+        assert e["type"] == "issue.closed"
+        assert e["refs"][0]["uid"] == "github:github.com:issue:R_kgDOabc#4"
+
+
+class TestDependabotAlert:
+    def alert(self, action="created", ghsa="GHSA-1", severity="high", scope="development",
+              when="2026-11-04T10:00:00Z", **over):
+        return ev(rec("dependabot_alert", {"action": action, "sender": BOT, "alert": {
+            "number": 7, "updated_at": when, "dismissed_by": None, "dismissed_reason": None,
+            "dependency": {"package": {"ecosystem": "npm", "name": "@scope/tar"},
+                           "manifest_path": "core/package-lock.json", "scope": scope},
+            "security_advisory": {"ghsa_id": ghsa, "summary": "Writes outside its folder"},
+            "security_vulnerability": {"severity": severity,
+                                       "first_patched_version": {"identifier": "8.0.2"}},
+            **over}}))
+
+    def test_created(self):
+        e = self.alert()
+        every_uid_is_one(e)
+        assert e["type"] == "security-alert"
+        assert e["refs"][0]["uid"] == "github:github.com:package:R_kgDOabc#npm/@scope/tar"
+        for said in ("8.0.2", "high", "https://github.com/advisories/GHSA-1", "development",
+                     "core/package-lock.json", "package%3A%40scope%2Ftar"):
+            assert said in e["summary"]
+        assert e["title"].startswith("opsway/osnova: ") and "@scope/tar" in e["title"]
+
+    def test_a_day_s_alerts_on_one_package_are_one_event_until_one_is_worse(self):
+        first = self.alert()["id"]
+        assert self.alert(ghsa="GHSA-2", when="2026-11-04T10:00:09Z")["id"] == first
+        others = [self.alert(severity="critical"), self.alert(scope="runtime"),
+                  self.alert(when="2026-11-05T10:00:00Z"), self.alert(action="reintroduced")]
+        assert len({first, *(e["id"] for e in others)}) == 5
+
+    def test_a_fix_is_an_ordinary_event_on_the_same_record(self):
+        fixed = self.alert(action="fixed")
+        assert fixed["type"] == "security-alert.fixed"
+        assert fixed["refs"][0] == self.alert()["refs"][0]
+        dismissed = self.alert(action="dismissed", dismissed_by=ANNA,
+                               dismissed_reason="tolerable_risk")
+        assert dismissed["type"] == "security-alert.dismissed"
+        assert dismissed["people"][0]["uid"] == "email:opsway:anna@example.com"
+
+    def test_no_news(self):
+        assert self.alert(severity="medium") is None
+        assert self.alert(action="auto_dismissed") is None
+
 
 def a_run(conclusion="failure", branch="main", pulls=(), ci=None, actor=ANNA, run_id=901):
     return rec("workflow_run", {"action": "completed", "workflow_run": {

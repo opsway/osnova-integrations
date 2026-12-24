@@ -13,7 +13,10 @@ last green run). What is news is decided here:
   pull_request_review submitted (a bare "commented" with no text is no news)
   pull_request_review_comment, issue_comment
                       a comment, created or edited, with its text
-  issues              opened, reopened, assigned, closed
+  issues              opened, reopened, assigned, closed; one opened with the label `security` is a
+                      `security-alert` (below)
+  dependabot_alert    a high or critical one created, reopened or reintroduced (`security-alert`),
+                      fixed or dismissed (`security-alert.fixed`, `security-alert.dismissed`)
   workflow_run        a failure on the default branch or a pull request's branch, and the run that
                       turns it green again; every failure of one red stretch is one Mind episode,
                       named by the last green run before it
@@ -24,7 +27,8 @@ last green run). What is news is decided here:
 and nothing else. Dropped as noise, a bot being an earlier decision's rule:
 
   - a pull request, issue, review, release or repository change a bot sent, and any event on a
-    pull request a bot opened (Dependabot's, end to end); a comment a bot wrote
+    pull request a bot opened (Dependabot's, end to end); a comment a bot wrote. An issue with the
+    label `security` goes whoever sent it: a workflow opens and closes them
   - a push a bot sent with only bots' commits in it; a colleague pushing an agent's commits is
     news, and they are its pusher
   - a push with no distinct commit, and a fork's push of more than 20 commits with none by
@@ -46,6 +50,14 @@ Without `pulls` (the default branch, or a lookup that failed), a push goes as it
 A `pr.opened` whose `commits` couldn't be read goes without its list: the carried push's commits
 are then named nowhere in Mind but on GitHub (a lookup failure on both deliveries).
 
+A `security-alert` is what an agent's file names to be woken by every one (OSNOVA's event kinds).
+GitHub raises an alert per advisory and lock file, so one release can bring twenty on one package.
+They are about one record, the package in its repository
+(`github:<host>:package:<repo node id>#<ecosystem>/<name>`), and share an event id for the action,
+the day, the severity and whether only development tools use the package: Mind takes the first and
+knows the rest by its id. A critical one after a high one, or one in what runs after one in the
+tools, is still news.
+
 Uids are sync/github's (`github:<host>:repo:<node id>`, `…:commit:<sha>`,
 `…:account:<login>`); a pull request or issue is `github:<host>:pull|issue:<repo node id>#<n>`,
 by number, so a comment GitHub delivers as an issue comment meets its pull request. A person is
@@ -60,6 +72,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from .email import person_uid
 
@@ -79,6 +92,18 @@ ISSUE_ACTIONS = ("opened", "reopened", "assigned", "closed")
 COMMENT_ACTIONS = ("created", "edited")
 REPO_ACTIONS = ("created", "deleted", "archived", "unarchived", "renamed", "transferred",
                 "publicized", "privatized")
+# The events of an agent's kind, and the label that makes an issue one.
+SECURITY_ALERT = "security-alert"
+SECURITY_LABEL = "security"
+# A dependency alert's action, as its event's type and in words. Only the first three wake.
+ALERT_ACTIONS = {
+    "created": (SECURITY_ALERT, "known flaw in"),
+    "reopened": (SECURITY_ALERT, "known flaw, open again, in"),
+    "reintroduced": (SECURITY_ALERT, "known flaw, back again, in"),
+    "fixed": (f"{SECURITY_ALERT}.fixed", "fixed a known flaw in"),
+    "dismissed": (f"{SECURITY_ALERT}.dismissed", "dismissed a known flaw in"),
+}
+ALERT_SEVERITIES = ("high", "critical")
 FAILED = ("failure", "timed_out", "startup_failure")
 
 # GitHub's own `[bot]`, a `-bot` suffix, and automation that follows no
@@ -434,7 +459,9 @@ def _comment(m: _Map) -> dict | None:
 
 def _issue(m: _Map) -> dict | None:
     action, issue = m.p.get("action"), m.p.get("issue") or {}
-    if action not in ISSUE_ACTIONS or not issue.get("number") or m.from_bot():
+    security = SECURITY_LABEL in [label.get("name") for label in issue.get("labels") or []]
+    if (action not in ISSUE_ACTIONS or not issue.get("number")
+            or (m.from_bot() and not security)):
         return None
     by, target = m.name_of(m.sender), m.p.get("assignee")
     verb = {"opened": f"opened by {by}", "reopened": f"reopened by {by}",
@@ -446,7 +473,8 @@ def _issue(m: _Map) -> dict | None:
     return _event(
         m, f"{m.numbered_uid('issue', issue['number'])}:{action}:"
            f"{(target or {}).get('login') or '-'}:{issue.get('updated_at', '')}",
-        issue.get("updated_at"), f"issue.{action}",
+        issue.get("updated_at"),
+        SECURITY_ALERT if security and action == "opened" else f"issue.{action}",
         f"{m.full}#{issue['number']} {_clip(issue.get('title'), 200)}: {verb}", summary,
         [_ref(m.numbered_uid("issue", issue["number"]),
               f"{m.full}#{issue['number']} {_clip(issue.get('title'), LABEL_MAX)}",
@@ -454,6 +482,39 @@ def _issue(m: _Map) -> dict | None:
          m.repo_ref(), *m.jira_refs(issue.get("title"), issue.get("body"))],
         _people(m.user("author", issue.get("user")), m.user("by", m.sender),
                 m.user("assignee", target)),
+    )
+
+
+def _dependabot_alert(m: _Map) -> dict | None:
+    alert = m.p.get("alert") or {}
+    flaw, advisory = alert.get("security_vulnerability") or {}, alert.get("security_advisory") or {}
+    dependency = alert.get("dependency") or {}
+    package = dependency.get("package") or {}
+    severity, name = flaw.get("severity"), package.get("name")
+    if m.p.get("action") not in ALERT_ACTIONS or severity not in ALERT_SEVERITIES or not name:
+        return None
+    action, scope, when = m.p["action"], dependency.get("scope"), alert["updated_at"]
+    type_, verb = ALERT_ACTIONS[action]
+    fixed = (flaw.get("first_patched_version") or {}).get("identifier")
+    uid = f"github:{m.host}:package:{m.repo['node_id']}#{package.get('ecosystem')}/{name}"
+    open_alerts = (f"{m.repo.get('html_url')}/security/dependabot"
+                   f"?q=is%3Aopen+package%3A{quote(name, safe='')}")
+    facts = [
+        f"Advisory: {_clip(advisory.get('summary'), 300)}",
+        f"Severity: {severity}",
+        f"Fixed in: {fixed or 'no version yet'}",
+        "Used: " + {"development": "only by development and test tools",
+                    "runtime": "by what runs"}.get(scope, "GitHub doesn't say where"),
+        f"Lock file: {dependency['manifest_path']}" if dependency.get("manifest_path") else "",
+        f"Why dismissed: {alert['dismissed_reason']}" if alert.get("dismissed_reason") else "",
+        f"Link: https://github.com/advisories/{advisory.get('ghsa_id')}",
+        f"All open alerts on this package here (there may be more than this one): {open_alerts}",
+    ]
+    return _event(
+        m, f"{uid}:{action}:{when[:10]}:{severity}:{scope}", when, type_,
+        f"{m.full}: {verb} {name} ({severity})", "\n".join(f for f in facts if f),
+        [_ref(uid, f"{m.full}: {name}", open_alerts), m.repo_ref()],
+        _people(m.user("by", alert.get("dismissed_by"))),
     )
 
 
@@ -561,6 +622,7 @@ MAPPERS = {
     "pull_request_review_comment": _comment,
     "issue_comment": _comment,
     "issues": _issue,
+    "dependabot_alert": _dependabot_alert,
     "workflow_run": _workflow_run,
     "release": _release,
     "repository": _repository,

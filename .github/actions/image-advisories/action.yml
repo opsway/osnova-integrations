@@ -1,0 +1,20 @@
+# Compares the images the given files pin with their published security advisories, and keeps one open issue labelled
+# `security` per product that has a high or critical one: GitHub's own alerts cover packages, not container images.
+#
+# The calling job needs `contents: read` and `issues: write`, and has the files checked out. Its workflow has a
+# `concurrency` group: two runs at once would open the same issue twice.
+name: Image advisories
+description: One open issue per pinned product with a high or critical advisory
+inputs:
+  files:
+    description: The Dockerfiles and compose files to read, separated by spaces
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+        GH_TOKEN: ${{ github.token }}
+      # Unquoted: the list splits into one argument per file.
+      run: python3 "$GITHUB_ACTION_PATH/image_advisories.py" $FILES

@@ -4,6 +4,9 @@
 # Cooldown: a release is proposed only once it has been out a week (two for a major). A
 # hijacked package is usually caught and pulled within days, before it reaches a PR here.
 # Security updates skip the cooldown.
+#
+# Looked for every weekday. Patch and minor updates merge by themselves once the tests pass, majors wait for a person
+# (.github/workflows/dependabot-merge.yml).
 version: 2
 updates:
   - package-ecosystem: uv
@@ -15,10 +18,15 @@ updates:
       - /sync/grain
       - /connectors/osnova
     schedule:
-      interval: weekly
+      interval: daily
+    # Majors wait for a person: with GitHub's default of 5 open, a few of them would hold back every small update.
+    open-pull-requests-limit: 10
     cooldown:
       default-days: 7
       semver-major-days: 14
+    # A range in pyproject.toml stays while it allows the new release: only uv.lock moves. A raised range names no
+    # version it comes from, so it would come alone and wait for a person.
+    versioning-strategy: increase-if-necessary
     # What the packages bring with them too, or it would never move.
     allow:
       - dependency-type: all
@@ -30,6 +38,7 @@ updates:
       python-security:
         applies-to: security-updates
         patterns: ["*"]
+        update-types: [minor, patch]
   # The images' Python and uv, pinned by digest: each bump brings Debian's patches too.
   - package-ecosystem: docker
     directories:
@@ -40,7 +49,7 @@ updates:
       - /sync/grain
       - /connectors/osnova
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     groups:
@@ -53,7 +62,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     groups:
