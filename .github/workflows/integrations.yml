@@ -57,10 +57,3 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: the image advisories action's tests
         run: python3 -m unittest discover -s .github/actions/image-advisories
-      # TEMPORARY, removed before merge: whether a workflow's own token reads the advisories.
-      - name: read only
-        working-directory: .github/actions/image-advisories
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -c 'import image_advisories as a; print(len(a.from_github(a.ZITADEL, (4, 19, 5)))); print(list(a.wanted(["../../../readers/github/Dockerfile"])))'
