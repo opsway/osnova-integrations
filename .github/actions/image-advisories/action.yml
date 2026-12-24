@@ -1,7 +1,8 @@
 # Compares the images the given files pin with their published security advisories, and keeps one open issue labelled
 # `security` per product that has a high or critical one: GitHub's own alerts cover packages, not container images.
 #
-# The calling job needs `contents: read` and `issues: write`, and has the files checked out.
+# The calling job needs `contents: read` and `issues: write`, and has the files checked out. Its workflow has a
+# `concurrency` group: two runs at once would open the same issue twice.
 name: Image advisories
 description: One open issue per pinned product with a high or critical advisory
 inputs:

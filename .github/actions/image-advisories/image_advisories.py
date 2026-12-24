@@ -3,13 +3,13 @@
     image_advisories.py compose.yaml app/Dockerfile ...
 
 Where an image's advisories come from is SOURCES: the project's own on GitHub, or OSV's Bitnami list, which says each
-release line's fixed version. An image that isn't in SOURCES fails the run, so a new one is never skipped unseen. Images of
-one product at one version (Zitadel and its login app) share an issue. An OSV flaw with no fix yet in the pinned
-release line opens none: there is no version to move to.
+release line's fixed version. An image that isn't in SOURCES fails the run, and so does an image line in any other form
+than PINNED: none is skipped unseen. Images of one product at one version (Zitadel and its login app) share an issue. An
+OSV flaw with no fix yet in the pinned release line opens none: there is no version to move to.
 
-The issues are this repository's, labelled `security` and opened by the workflow. When an image's advisories change,
-its issue is closed and a new one opened, since only an opened issue is news to whoever watches. A run that fails
-opens one too, and the next good run closes it.
+The issues are this repository's, labelled `security`, and carry MARK: the check touches no issue without it. When an
+image's advisories change, its issue is closed and a new one opened, since only an opened issue is news to whoever
+watches. A run that fails opens one too, and the next good run closes it.
 """
 
 import json
@@ -24,7 +24,7 @@ from typing import NamedTuple
 LABEL = "security"
 SERIOUS = ("high", "critical")
 FAILED = "Security: the daily image check failed"
-
+MARK = "<!-- image-advisories -->"  # in the body of each issue the check opens
 
 
 class Source(NamedTuple):
@@ -33,6 +33,7 @@ class Source(NamedTuple):
     name: str  # the repository, or the package in OSV's Bitnami list
     variable: str = ""  # the image's variable holding its version, when the tag has only a release line
     line: int = 1  # how many numbers name a release line: 3.13 for Python, 17 for Postgres
+    flawed: str = ""  # osv: a version with known flaws. OSV answers a name it doesn't know as it does "no flaws"
 
 
 ZITADEL = Source("Zitadel", "github", "zitadel/zitadel")
@@ -41,12 +42,17 @@ SOURCES = {
     "ghcr.io/zitadel/zitadel-login": ZITADEL,
     "ghcr.io/astral-sh/uv": Source("uv", "github", "astral-sh/uv"),
     "caddy": Source("Caddy", "github", "caddyserver/caddy"),
-    "postgres": Source("PostgreSQL", "osv", "postgresql"),
-    "python": Source("Python", "osv", "python", "PYTHON_VERSION", 2),
-    "node": Source("Node.js", "osv", "node", "NODE_VERSION"),
+    "postgres": Source("PostgreSQL", "osv", "postgresql", flawed="17.0"),
+    "python": Source("Python", "osv", "python", "PYTHON_VERSION", 2, flawed="3.13.0"),
+    "node": Source("Node.js", "osv", "node", "NODE_VERSION", flawed="24.0.0"),
 }
 
-IMAGE = re.compile(r"^\s*(?:image:|FROM)\s+([^:@\s]+:[^@\s]+@sha256:[0-9a-f]{64})", re.MULTILINE)
+# A line that names an image, in any form, and what it names: `FROM`, a compose file's `image:`, or the image or build
+# stage that `COPY --from=` and `RUN --mount=…,from=` take files from.
+IMAGE_LINE = re.compile(
+    r"""^\s*from\s+(\S*)|(?:^|[\s{,"'-])image["']?\s*:\s*(\S*)|(?:--|[,=])from=([^\s,]*)""", re.IGNORECASE)
+STAGE = re.compile(r"^\s*from\s.*\sas\s+(\S+)\s*$", re.IGNORECASE)
+PINNED = re.compile(r"\s*(?:image:|FROM)\s+([^:@\s]+:[^@\s]+@sha256:[0-9a-f]{64})(?:\s|$)")
 VERSION = r"v?\.?(\d+(?:\.\d+)*)(?:-rc\.\d+)?"
 # ">= 4.0.0, <= 4.20.2", "4.0.0 - 4.19.4", "< 2.11.5" or "2.57.0".
 INTERVAL = re.compile(rf"(?:>=\s*{VERSION}\s*,\s*)?(<=|<)\s*{VERSION}|{VERSION}\s*-\s*{VERSION}|{VERSION}")
@@ -105,6 +111,12 @@ def from_github(source: Source, pinned: tuple[int, ...]) -> list[dict]:
 
 
 def from_osv(source: Source, pinned: tuple[int, ...]) -> list[dict]:
+    if not osv_flaws(source, number(source.flawed)):
+        raise ValueError(f"OSV has no flaw for {source.name} {source.flawed}, which has some: is the name still right?")
+    return osv_flaws(source, pinned)
+
+
+def osv_flaws(source: Source, pinned: tuple[int, ...]) -> list[dict]:
     query = {"package": {"ecosystem": "Bitnami", "name": source.name}, "version": dotted(pinned)}
     found, page = [], None
     while True:
@@ -143,7 +155,16 @@ def pins(files: list[str]) -> dict[str, list[str]]:
     """Every pinned image once (`<repo>:<tag>@<digest>`), with the files that pin it."""
     found: dict[str, list[str]] = {}
     for file in files:
-        refs = [m[1] for m in IMAGE.finditer(Path(file).read_text())]
+        refs, stages = [], set()
+        for line in Path(file).read_text().splitlines():
+            named = [] if line.lstrip().startswith("#") else ["".join(m).lower() for m in IMAGE_LINE.findall(line)]
+            if set(named) - stages:
+                pinned = PINNED.match(line)
+                if not pinned:
+                    raise ValueError(f"{file}: not `FROM` or `image:` <name>:<tag>@sha256:<digest>: {line.strip()}")
+                refs.append(pinned[1])
+            if stage := STAGE.match(line):
+                stages.add(stage[1].lower())
         if not refs:
             raise ValueError(f"{file} pins no image")
         for ref in dict.fromkeys(refs):
@@ -193,14 +214,16 @@ def wanted(files: list[str]) -> dict[str, str]:
 
 
 def opened() -> dict[int, tuple[str, str]]:
+    """The open issues this check opened, without their MARK."""
     listed = gh_json("issue", "list", "--label", LABEL, "--author", "app/github-actions", "--state", "open",
                      "--limit", "100", "--json", "number,title,body")
-    return {i["number"]: (i["title"], i["body"].strip()) for i in listed}
+    return {i["number"]: (i["title"], i["body"].replace(MARK, "").strip()) for i in listed if MARK in i["body"]}
 
 
 def open_issue(title: str, body: str) -> None:
     run("gh", "label", "create", LABEL, "--force", "--color", "b60205", "--description", "A security flaw to fix")
-    print("opened", run("gh", "issue", "create", "--title", title, "--body", body, "--label", LABEL).strip())
+    print("opened", run("gh", "issue", "create", "--title", title, "--body", f"{body}\n\n{MARK}",
+                        "--label", LABEL).strip())
 
 
 def main(files: list[str]) -> None:

@@ -1,10 +1,14 @@
 # Dependabot's patch and minor updates merge by themselves once the checks main requires pass: GitHub's auto-merge,
-# turned on here. A major, an update whose versions its message doesn't say, and a pull request with anyone else's
-# commit wait for a person. So does an update of an action: this token may not change a workflow.
+# turned on here. These wait for a person: a major of a package its message names, a package whose versions the message
+# doesn't say, a fix that moves the package's parent too, and a pull request with anyone else's commit. So does an
+# update of an action: this token may not change a workflow.
 #
-# A security update skips Dependabot's week of waiting (.github/dependabot.yml), so it merges the day it comes.
+# A package the message doesn't name moves with the one that brings it, a major too, and nothing here sees it.
+#
+# A security update skips Dependabot's week of waiting (.github/dependabot.yml), so it merges the day it comes. One that
+# "updates ancestor dependency" doesn't: the parent can be hours old, with others nobody named.
 # The job checks nothing out, installs nothing and uses no action: nothing an update brings runs beside its token.
-# Openspec daily-updates (osnova-platform) has the design.
+# Openspec daily-updates (osnova-platform) has the design; scripts/ci/dependabot-merge.test.mjs there tests the jq.
 name: dependabot-merge
 
 on: pull_request
@@ -39,12 +43,13 @@ jobs:
           # image as two short digests.
           small=$(jq 'def major: capture("^v?(?<n>[0-9]+)([.-]|$)").n;
             [.[].commit.message] | join("\n")
-            | ([scan("- dependency-name: (.+)")[0]] | unique | length) as $named
+            | ([scan("- dependency-name: \"?([^\"\n]+)")[0]] | unique) as $named
             | [scan("(?:Bumps|Updates) (\\S+) from `?([^\\s`]+?)`? to `?([^\\s`]+?)`?\\.?(?:\n|$)")] as $updates
-            | $named > 0 and ($updates | map(.[0]) | unique | length) >= $named
+            | ($named | length) > 0 and ($updates | map(.[0]) | unique | length) >= ($named | length)
+              and (test("ancestor dependenc(y|ies)") | not)
               and all($updates[]; all(.[1, 2]; test("^[0-9a-f]{7}$")) or ([.[1, 2] | major] | length == 2 and .[0] == .[1]))
             ' commits.json)
-          echo "only Dependabot's commits: $own; patch or minor: $small"
+          echo "only Dependabot's commits: $own; small, by its message: $small"
           if [ "$own" = true ] && [ "$small" = true ]; then
             gh pr merge --auto --merge --match-head-commit "$HEAD" "$PR"
           elif [ "$TURNED_ON_BY" = "github-actions[bot]" ]; then

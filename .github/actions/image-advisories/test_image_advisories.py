@@ -1,5 +1,7 @@
 """python3 -m unittest discover -s .github/actions/image-advisories"""
 
+import io
+import json
 import os
 import tempfile
 import unittest
@@ -47,6 +49,42 @@ class OsvFlaw(unittest.TestCase):
         self.assertIsNone(a.osv_flaw(self.vuln("3.16.0"), (3, 13, 16), 2))
 
 
+class Osv(unittest.TestCase):
+    def test_a_name_osv_does_not_know_fails(self):
+        source = a.Source("Python", "osv", "pyton", line=2, flawed="3.13.0")
+        with (mock.patch.object(a.urllib.request, "urlopen", side_effect=lambda *_, **__: io.BytesIO(b"{}")),
+              self.assertRaises(ValueError)):
+            a.from_osv(source, (3, 13, 18))
+
+    def test_every_osv_product_has_a_version_known_to_be_flawed(self):
+        self.assertEqual([s.product for s in a.SOURCES.values() if s.where == "osv" and not s.flawed], [])
+
+
+class Pins(unittest.TestCase):
+    def pins(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "Dockerfile"
+            file.write_text(text)
+            return list(a.pins([str(file)]))
+
+    def test_a_build_stage_and_a_comment_are_no_image(self):
+        text = (f"# FROM debian\nFROM python:3.13-slim{DIGEST} AS Base\nRUN --mount=type=bind,from=base,target=/x ls\n"
+                f"COPY --from=base /a /a\nFROM base\n")
+        self.assertEqual(self.pins(text), [f"python:3.13-slim{DIGEST}"])
+
+    def test_an_image_line_in_another_form_fails(self):
+        node = f"node:24{DIGEST}"
+        for line in [
+            "FROM node:24", f"FROM node{DIGEST}", f"FROM {node}0", f"FROM --platform=linux/amd64 {node}",
+            f"from {node}",
+            f"  - image: {node}", f'image: "{node}"', "image: ${NODE}", "image:", "FROM \\",
+            f"COPY --from={node} /a /a", f"COPY --chown=1 --from={node} /a /a", "COPY --from=later /a /a",
+            f"RUN --mount=type=bind,from={node} ls", f"RUN --mount=from=uv,target=/a --mount=from={node},target=/b ls",
+        ]:
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.pins(f"FROM python:3.13-slim{DIGEST} AS uv\n{line}\nFROM python:3.13-slim{DIGEST} AS later\n")
+
+
 class Issues(unittest.TestCase):
     def wanted(self, text, flaws):
         with tempfile.TemporaryDirectory() as folder:
@@ -74,6 +112,22 @@ class Issues(unittest.TestCase):
     def test_a_file_that_pins_nothing_fails(self):
         with self.assertRaises(ValueError):
             self.wanted("services: {}\n", [])
+
+
+class Opened(unittest.TestCase):
+    def test_only_issues_this_check_opened(self):
+        issues = []
+
+        def gh(*command):
+            if command[1:3] == ("issue", "create"):
+                body = command[command.index("--body") + 1]
+                issues.append({"number": 7, "title": command[command.index("--title") + 1], "body": body})
+            return json.dumps(issues)
+
+        with mock.patch.object(a, "run", side_effect=gh):
+            a.open_issue("t", "b")
+            issues.append({"number": 8, "title": "npm audit", "body": "another workflow's"})
+            self.assertEqual(a.opened(), {7: ("t", "b")})
 
 
 class Main(unittest.TestCase):

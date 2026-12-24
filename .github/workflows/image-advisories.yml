@@ -10,6 +10,10 @@ on:
 
 permissions: {}
 
+# One run at a time: two would open the same issue twice.
+concurrency:
+  group: image-advisories
+
 jobs:
   check:
     runs-on: ubuntu-latest
