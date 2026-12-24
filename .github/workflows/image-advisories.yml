@@ -1,0 +1,26 @@
+# Whether a published high or critical advisory covers an image pinned here, every day: Dependabot raises no alert for
+# images. One issue labelled `security` per product that needs an update, closed once it has it; a failed run opens one
+# too. The check is .github/actions/image-advisories.
+name: image-advisories
+
+on:
+  schedule:
+    - cron: "20 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: ./.github/actions/image-advisories
+        with:
+          files: >-
+            readers/google/Dockerfile readers/github/Dockerfile readers/orc/Dockerfile
+            sync/jira/Dockerfile sync/grain/Dockerfile connectors/osnova/Dockerfile

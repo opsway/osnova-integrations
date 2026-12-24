@@ -1,0 +1,52 @@
+# Dependabot's patch and minor updates merge by themselves once the checks main requires pass: GitHub's auto-merge,
+# turned on here. A major, an update whose versions its message doesn't say, and a pull request with anyone else's
+# commit wait for a person. So does an update of an action: this token may not change a workflow.
+#
+# A security update skips Dependabot's week of waiting (.github/dependabot.yml), so it merges the day it comes.
+# The job checks nothing out, installs nothing and uses no action: nothing an update brings runs beside its token.
+# Openspec daily-updates (osnova-platform) has the design.
+name: dependabot-merge
+
+on: pull_request
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'dependabot/github_actions/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.html_url }}
+      COMMITS: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits?per_page=100
+      HEAD: ${{ github.event.pull_request.head.sha }}
+      TURNED_ON_BY: ${{ github.event.pull_request.auto_merge.enabled_by.login }}
+    steps:
+      - name: Merge a small update once the checks pass
+        run: |
+          gh api "$COMMITS" > commits.json
+          # Dependabot's own, made and signed on GitHub.
+          own=$(jq 'all(.[]; .author.login == "dependabot[bot]" and .committer.login == "web-flow"
+            and .commit.verification.verified)' commits.json)
+          # Its message says each update as `Bumps [x](…) from 1.2.3 to 1.3.0.` or `Updates `x` from … to …`; a rebuilt
+          # image as two short digests.
+          small=$(jq 'def major: capture("^v?(?<n>[0-9]+)([.-]|$)").n;
+            [.[].commit.message] | join("\n")
+            | ([scan("- dependency-name: (.+)")[0]] | unique | length) as $named
+            | [scan("(?:Bumps|Updates) (\\S+) from `?([^\\s`]+?)`? to `?([^\\s`]+?)`?\\.?(?:\n|$)")] as $updates
+            | $named > 0 and ($updates | map(.[0]) | unique | length) >= $named
+              and all($updates[]; all(.[1, 2]; test("^[0-9a-f]{7}$")) or ([.[1, 2] | major] | length == 2 and .[0] == .[1]))
+            ' commits.json)
+          echo "only Dependabot's commits: $own; patch or minor: $small"
+          if [ "$own" = true ] && [ "$small" = true ]; then
+            gh pr merge --auto --merge --match-head-commit "$HEAD" "$PR"
+          elif [ "$TURNED_ON_BY" = "github-actions[bot]" ]; then
+            gh pr merge --disable-auto "$PR"
+          fi
