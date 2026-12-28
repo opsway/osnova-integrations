@@ -39,6 +39,18 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /readers/mail
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    versioning-strategy: increase-if-necessary
+    groups:
+      npm-packages:
+        patterns: ["*"]
+        update-types: [minor, patch]
   # The images' Python and uv, pinned by digest: each bump brings Debian's patches too.
   - package-ecosystem: docker
     directories:

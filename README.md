@@ -18,17 +18,21 @@ readers/github ─► github-ingested   ─► push github-ingested-osnova   ─
 readers/orc    ─► orc-ingested      ─► push orc-ingested-osnova      ─┘
 
 sync/jira      ─► jira-changed      ─► push jira-changed-support ─► connectors/osnova ─► each client's own Mind
+
+readers/mail   ─► each company's own Mind /v1/observe
 ```
 
-Every reader and sync runs on Google Cloud (Cloud Run services and jobs) and
+Every reader and sync but `readers/mail` runs on Google Cloud (Cloud Run services and jobs) and
 publishes to a Pub/Sub topic. Each topic has one publisher (its reader) and is
-delivered by push only, to the connector, which turns records into Mind events.
+delivered by push only, to the connector, which turns records into Mind events. `readers/mail` receives each
+email on Cloudflare and sends its event itself: the sending mail server is its queue.
 
 | Directory | What | Runs as |
 |---|---|---|
 | [`readers/google`](readers/google/README.md) | Gmail and Calendar, through domain-wide delegation | Cloud Run service |
 | [`readers/github`](readers/github/README.md) | A GitHub App's webhook | Cloud Run service |
 | [`readers/orc`](readers/orc/README.md) | ORC's trials, org tokens and expiry register; task rooms that answered | Cloud Run jobs (hourly, and every minute) |
+| [`readers/mail`](readers/mail/README.md) | Emails people and their call recorders send to a person's own address | Cloudflare Email Worker |
 | [`sync/jira`](sync/jira/README.md) | Jira projects, issues, comments; diffs against its own state | Cloud Run job |
 | [`sync/grain`](sync/grain/README.md) | Grain recordings: summary and action items, never the transcript | Cloud Run job |
 | [`connectors/osnova`](connectors/osnova/README.md) | Turns the streams into Mind events; support tickets into the client's own Mind | Cloud Run service |
@@ -47,6 +51,7 @@ ${OSNOVA_INTEGRATIONS_SETTINGS:-<this repo>/../osnova-integrations-deployment/se
   google-reader.env       readers/google
   github-reader.env       readers/github
   orc-reader.env          readers/orc
+  mail-reader.env         readers/mail
   jira-sync.env           sync/jira
   grain-sync.env          sync/grain
   osnova-connector.env    connectors/osnova
@@ -67,7 +72,7 @@ settings: `DRY_RUN=false ./deploy/40_deploy.sh`.
 
 ## Working on it
 
-Each package is its own `uv` project with its own `uv.lock`, which its image, CI and
+Each package but `readers/mail`, which is npm's (its README), is its own `uv` project with its own `uv.lock`, which its image, CI and
 local runs all install from. Inside a package:
 
 ```sh

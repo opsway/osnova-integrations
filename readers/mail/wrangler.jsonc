@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // README.md. The deployment's own values are not here: deploy/40_deploy.sh writes the account, the address and the
+  // organizations into .deploy/wrangler.json, from the settings folder and osnova-router's lists.
+  "name": "mail-reader",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // It answers no request: mail is its only way in.
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "logs": { "enabled": true } },
+  // One person's emails a minute, in each Cloudflare location. A real person or recorder is far below it.
+  "ratelimits": [{ "name": "PERSON_LIMIT", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]
+  // Its secrets, one per organization: MIND_TOKEN_<ID>, that OSNOVA's Mind token (README.md, "Setting it up").
+}
