@@ -83,7 +83,8 @@ uv run --locked --extra dev ruff check .
 After changing a dependency in `pyproject.toml`, run `uv lock` there and commit both
 files: `--locked`, in CI and in each Dockerfile, fails when they don't match. Dependabot
 looks for newer versions every weekday (`.github/dependabot.yml`), and its patch and minor updates
-merge by themselves once the tests pass (`.github/workflows/dependabot-merge.yml`).
+merge by themselves once the tests pass (`.github/workflows/dependabot-merge.yml`), but
+`readers/mail`'s wait for a person.
 
 [`.github/actions/image-advisories`](.github/actions/image-advisories/action.yml) compares the
 container images a repository pins with their published security advisories and keeps one issue

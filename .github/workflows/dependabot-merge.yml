@@ -1,7 +1,8 @@
 # Dependabot's patch and minor updates merge by themselves once the checks main requires pass: GitHub's auto-merge,
 # turned on here. These wait for a person: a major of a package its message names, a package whose versions the message
 # doesn't say, a fix that moves the package's parent too, and a pull request with anyone else's commit. So does an
-# update of an action: this token may not change a workflow.
+# update of an action: this token may not change a workflow; and readers/mail's npm packages, as main doesn't require its
+# check (`mail`).
 #
 # A package the message doesn't name moves with the one that brings it, a major too, and nothing here sees it.
 #
@@ -20,7 +21,8 @@ jobs:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !startsWith(github.head_ref, 'dependabot/github_actions/')
+      !startsWith(github.head_ref, 'dependabot/github_actions/') &&
+      !startsWith(github.head_ref, 'dependabot/npm_and_yarn/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
