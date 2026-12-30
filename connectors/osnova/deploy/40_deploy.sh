@@ -39,6 +39,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --set-env-vars="MIND_URL=${MIND_URL},INSTANCE=${INSTANCE}" \
   --set-env-vars="PUSH_SERVICE_ACCOUNT=${PUSH_SA_EMAIL},PUSH_AUDIENCE=${url:-unset}" \
   --set-env-vars="JIRA_SITE=${JIRA_SITE}" --set-env-vars="^|^ORG_DOMAINS=${ORG_DOMAINS}" \
+  --set-env-vars="COMMENTING_APP=${COMMENTING_APP}" \
   --set-env-vars="ORC_SUPERSEDED_TOKENS=${ORC_SUPERSEDED_TOKENS}" \
   --set-env-vars="^|^ORC_TASK_CLIENTS=${ORC_TASK_CLIENTS}" \
   --set-env-vars="ORC_TASK_IMPORTANCE=${ORC_TASK_IMPORTANCE}" \

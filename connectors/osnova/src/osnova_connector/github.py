@@ -27,8 +27,9 @@ last green run). What is news is decided here:
 and nothing else. Dropped as noise, a bot being an earlier decision's rule:
 
   - a pull request, issue, review, release or repository change a bot sent, and any event on a
-    pull request a bot opened (Dependabot's, end to end); a comment a bot wrote. An issue with the
-    label `security` goes whoever sent it: a workflow opens and closes them
+    pull request a bot opened (Dependabot's, end to end); a comment a bot wrote, but the one App
+    the deployment names (`COMMENTING_APP`: osnova-deployment's "Live since …"). An issue with
+    the label `security` goes whoever sent it: a workflow opens and closes them
   - a push a bot sent with only bots' commits in it; a colleague pushing an agent's commits is
     news, and they are its pusher
   - a push with no distinct commit, and a fork's push of more than 20 commits with none by
@@ -162,7 +163,8 @@ def jira_keys(*texts: str | None) -> list[str]:
 class _Map:
     """One delivery, with what every event of it needs."""
 
-    def __init__(self, record: dict, instance: str, jira_site: str, domains: tuple[str, ...]):
+    def __init__(self, record: dict, instance: str, jira_site: str, domains: tuple[str, ...],
+                 commenting_app: str):
         self.rec = record
         self.p = record.get("payload") or {}
         self.host = record.get("host") or "github.com"
@@ -170,6 +172,7 @@ class _Map:
         self.instance = instance
         self.jira_site = jira_site
         self.domains = domains
+        self.commenting_app = commenting_app
         self.repo = self.p.get("repository") or {}
         self.full = self.repo.get("full_name") or ""
         self.sender = self.p.get("sender") or {}
@@ -219,6 +222,13 @@ class _Map:
 
     def from_bot(self) -> bool:
         return is_bot(self.sender.get("login"), self.sender.get("type"))
+
+    def comments(self, user: dict | None) -> bool:
+        """Their comments count: a person's, or the App's the deployment names."""
+        user = user or {}
+        login = user.get("login") or ""
+        return (bool(self.commenting_app) and login == f"{self.commenting_app}[bot]"
+                or not is_bot(login, user.get("type")))
 
     def received(self) -> str:
         return self.rec.get("received_at") or datetime.now(UTC).isoformat()
@@ -430,9 +440,9 @@ def _review(m: _Map) -> dict | None:
 
 def _comment(m: _Map) -> dict | None:
     action, c = m.p.get("action"), m.p.get("comment") or {}
-    if action not in COMMENT_ACTIONS or not (c.get("body") or "").strip() or m.from_bot():
+    if action not in COMMENT_ACTIONS or not (c.get("body") or "").strip():
         return None
-    if is_bot((c.get("user") or {}).get("login"), (c.get("user") or {}).get("type")):
+    if not m.comments(m.sender) or not m.comments(c.get("user")):
         return None
     on_pull = m.rec.get("event") == "pull_request_review_comment"
     item = m.p.get("pull_request") if on_pull else m.p.get("issue")
@@ -629,11 +639,12 @@ MAPPERS = {
 }
 
 
-def to_event(record: dict, instance: str, jira_site: str, domains: tuple[str, ...]) -> dict | None:
+def to_event(record: dict, instance: str, jira_site: str, domains: tuple[str, ...],
+             commenting_app: str = "") -> dict | None:
     """One delivery as an event, or None when it is no news."""
     mapper = MAPPERS.get(record.get("event") or "")
     payload = record.get("payload")
     if not mapper or not isinstance(payload, dict) or not (payload.get("repository") or {}).get(
             "node_id"):
         return None
-    return mapper(_Map(record, instance, jira_site, domains))
+    return mapper(_Map(record, instance, jira_site, domains, commenting_app))
