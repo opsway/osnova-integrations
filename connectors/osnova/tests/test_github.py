@@ -34,8 +34,8 @@ def rec(event: str, payload: dict, people=None, ci=None) -> dict:
             "payload": {"repository": REPO, "sender": ANNA, **payload}}
 
 
-def ev(record: dict) -> dict | None:
-    return gh.to_event(record, "opsway", "example", ("example.com",))
+def ev(record: dict, commenting_app="") -> dict | None:
+    return gh.to_event(record, "opsway", "example", ("example.com",), commenting_app)
 
 
 def commit(sha="a1b2c3d4e5", message="OSNOVA-7 read the webhook\n\nbody", username="Anna-K",
@@ -370,6 +370,41 @@ class TestReviewAndComments:
         assert ev(rec("issue_comment", {
             "action": "edited", "sender": BOT, "issue": {"number": 3, "user": ANNA},
             "comment": {"node_id": "IC_3", "body": "Fixed link", "user": ANNA}})) is None
+
+    def live(self, action="created", user=None, **over) -> dict:
+        app = {"login": "example-deployment[bot]", "type": "Bot"}
+        return rec("issue_comment", {
+            "action": action, "sender": app,
+            "issue": {"number": 12, "title": "Read GitHub", "user": ANNA,
+                      "pull_request": {"url": "…"}},
+            "comment": {"node_id": "IC_4", "user": user or app,
+                        "updated_at": "2026-12-30T11:20:00Z",
+                        "body": "Live since 30 Dec 2026, 12:20 Warsaw time: opsway. "
+                                "Not yet: 4 others. LMN-5"}, **over})
+
+    def test_the_named_apps_comment_is_news_of_the_pull_request_and_its_ticket(self):
+        e = ev(self.live(), "example-deployment")
+        every_uid_is_one(e)
+        assert e["type"] == "comment" and e["summary"].startswith("Live since 30 Dec 2026")
+        uids = [r["uid"] for r in e["refs"]]
+        assert "github:github.com:pull:R_kgDOabc#12" in uids
+        assert "jira:example:issue:LMN-5" in uids
+        assert ev(self.live("edited"), "example-deployment")["type"] == "comment.edited"
+
+    def test_every_other_bot_stays_out_beside_the_named_app(self):
+        assert ev(self.live(), "") is None
+        assert ev(self.live(), "example") is None
+        assert ev(self.live(user=BOT), "example-deployment") is None
+        assert ev(self.live(sender=BOT), "example-deployment") is None
+
+    @respx.mock
+    async def test_the_setting_names_it(self):
+        route = respx.post(OBSERVE).mock(return_value=httpx.Response(200, json={}))
+        await handle("github", push(self.live()), S)
+        assert not route.called
+        named = S.model_copy(update={"commenting_app": "example-deployment"})
+        assert (await handle("github", push(self.live()), named))[0] == 204
+        assert route.called
 
 
 class TestIssues:

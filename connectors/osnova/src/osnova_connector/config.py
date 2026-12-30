@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Mind knows by address rather than by GitHub account.
     jira_site: str
     org_domains: str
+    # The GitHub App whose comments are news, by its name (osnova-deployment says on each pull
+    # request where it is live). Every other bot's stay out; empty, every bot's do.
+    commenting_app: str = ""
     # Pub/Sub's push: the service account that signs it, and the audience it names.
     push_service_account: str = ""
     push_audience: str = ""

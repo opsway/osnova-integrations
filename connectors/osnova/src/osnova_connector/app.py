@@ -196,7 +196,7 @@ async def handle(
     elif kind == "github":
         if not record.get("event") or not isinstance(record.get("payload"), dict):
             return 204, "not a GitHub record"
-        event = github_map.to_event(record, s.instance, s.jira_site, s.domains)
+        event = github_map.to_event(record, s.instance, s.jira_site, s.domains, s.commenting_app)
         if not event:
             return 204, "no event"
     elif kind == "orc" and record.get("kind") == orc_map.EXPIRY_KIND:

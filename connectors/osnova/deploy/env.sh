@@ -31,16 +31,17 @@ PERSONAL_STREAMS="email,calendar,grain"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/infra/settings.sh"
 if [[ -n "$CONNECTOR" ]]; then
   # A second deployment sends a few people's records, never support tickets or ORC's.
-  unset SUPPORT_INSTANCES ORC_TASK_CLIENTS
+  unset SUPPORT_INSTANCES ORC_TASK_CLIENTS COMMENTING_APP
   load_settings "$DEPLOYMENT" PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
     MAILBOXES STREAMS
 else
   # OpsWay's own: everyone (MAILBOXES empty) and every stream, unless its file says otherwise.
   unset MAILBOXES STREAMS
   load_settings osnova-connector PROJECT REGION MIND_URL INSTANCE JIRA_SITE ORG_DOMAINS \
-    SUPPORT_INSTANCES ORC_TASK_CLIENTS
+    SUPPORT_INSTANCES ORC_TASK_CLIENTS 'COMMENTING_APP?'
 fi
 export SUPPORT_INSTANCES="${SUPPORT_INSTANCES:-}" ORC_TASK_CLIENTS="${ORC_TASK_CLIENTS:-}"
+export COMMENTING_APP="${COMMENTING_APP:-}"
 export MAILBOXES="${MAILBOXES:-}" STREAMS="${STREAMS:-$ALL_STREAMS}"
 STREAMS="${STREAMS// /}"
 
@@ -165,6 +166,7 @@ export SUPPORT_PROJECT="${SUPPORT_PROJECT:-OSNOVA}"
 # JIRA_SITE: the Jira site a cited key is minted on (jira:<site>:issue:<KEY>).
 # ORG_DOMAINS: the domains a commit author's address must be on to be a person by address.
 # Comma-separated. Both from the settings.
+# COMMENTING_APP: the GitHub App whose comments are news, by its name; may be empty.
 
 # Each support client as "<key> <secret> <variable>": the variable is the one the service reads
 # its token from (src/osnova_connector/support.py, token_env).
