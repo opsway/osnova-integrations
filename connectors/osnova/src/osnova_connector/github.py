@@ -19,7 +19,8 @@ last green run). What is news is decided here:
                       fixed or dismissed (`security-alert.fixed`, `security-alert.dismissed`)
   workflow_run        a failure on the default branch or a pull request's branch, and the run that
                       turns it green again; every failure of one red stretch is one Mind episode,
-                      named by the last green run before it
+                      named by the last green run before it. Of a workflow the deployment names
+                      (`GREEN_WORKFLOWS`), every other green run there too (`ci.succeeded`)
   release             published
   repository          created, deleted, archived, unarchived, renamed, transferred, made public
                       or private
@@ -34,7 +35,8 @@ and nothing else. Dropped as noise, a bot being an earlier decision's rule:
     news, and they are its pusher
   - a push with no distinct commit, and a fork's push of more than 20 commits with none by
     anyone of ours (an upstream sync)
-  - a run a bot started on a branch other than the default; a green run that ends nothing
+  - a run a bot started on a branch other than the default; a green run that ends nothing, of a
+    workflow `GREEN_WORKFLOWS` doesn't name; a run cancelled or skipped
 
 A push and its pull request (OSNOVA-90). readers/github adds `pulls` to a push to a feature
 branch (not the default branch, not main/stage/Live): the pull requests whose head is that
@@ -164,7 +166,7 @@ class _Map:
     """One delivery, with what every event of it needs."""
 
     def __init__(self, record: dict, instance: str, jira_site: str, domains: tuple[str, ...],
-                 commenting_app: str):
+                 commenting_app: str, green_workflows: frozenset[str]):
         self.rec = record
         self.p = record.get("payload") or {}
         self.host = record.get("host") or "github.com"
@@ -173,6 +175,7 @@ class _Map:
         self.jira_site = jira_site
         self.domains = domains
         self.commenting_app = commenting_app
+        self.green_workflows = green_workflows
         self.repo = self.p.get("repository") or {}
         self.full = self.repo.get("full_name") or ""
         self.sender = self.p.get("sender") or {}
@@ -543,6 +546,8 @@ def _workflow_run(m: _Map) -> dict | None:
     conclusion = run.get("conclusion")
     name = run.get("name") or "a workflow"
     workflow_uid = f"github:{m.host}:workflow:{run.get('workflow_id')}"
+    # As GREEN_WORKFLOWS names it: a file's name is one workflow's, its `name:` may be two's.
+    workflow_file = f"{m.full}/{(run.get('path') or '').rsplit('/', 1)[-1]}"
     head = run.get("head_commit") or {}
     subject = _subject(head.get("message"))
     extra: dict = {}
@@ -559,6 +564,9 @@ def _workflow_run(m: _Map) -> dict | None:
         kind = "ci.recovered"
         title = f"{m.full}: {name} is green again on {branch}" + (f" ({subject})" if subject
                                                                    else "")
+    elif conclusion == "success" and workflow_file in m.green_workflows:
+        kind = "ci.succeeded"
+        title = f"{m.full}: {name} succeeded on {branch}" + (f" ({subject})" if subject else "")
     else:
         return None
     lines = [
@@ -639,11 +647,12 @@ MAPPERS = {
 
 
 def to_event(record: dict, instance: str, jira_site: str, domains: tuple[str, ...],
-             commenting_app: str = "") -> dict | None:
+             commenting_app: str = "",
+             green_workflows: frozenset[str] = frozenset()) -> dict | None:
     """One delivery as an event, or None when it is no news."""
     mapper = MAPPERS.get(record.get("event") or "")
     payload = record.get("payload")
     if not mapper or not isinstance(payload, dict) or not (payload.get("repository") or {}).get(
             "node_id"):
         return None
-    return mapper(_Map(record, instance, jira_site, domains, commenting_app))
+    return mapper(_Map(record, instance, jira_site, domains, commenting_app, green_workflows))

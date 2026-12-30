@@ -34,8 +34,9 @@ def rec(event: str, payload: dict, people=None, ci=None) -> dict:
             "payload": {"repository": REPO, "sender": ANNA, **payload}}
 
 
-def ev(record: dict, commenting_app="") -> dict | None:
-    return gh.to_event(record, "opsway", "example", ("example.com",), commenting_app)
+def ev(record: dict, commenting_app="", green=()) -> dict | None:
+    return gh.to_event(record, "opsway", "example", ("example.com",), commenting_app,
+                       frozenset(green))
 
 
 def commit(sha="a1b2c3d4e5", message="OSNOVA-7 read the webhook\n\nbody", username="Anna-K",
@@ -479,6 +480,7 @@ class TestDependabotAlert:
 def a_run(conclusion="failure", branch="main", pulls=(), ci=None, actor=ANNA, run_id=901):
     return rec("workflow_run", {"action": "completed", "workflow_run": {
         "id": run_id, "name": "tests", "workflow_id": 77, "run_attempt": 1,
+        "path": ".github/workflows/tests.yml",
         "conclusion": conclusion, "head_branch": branch, "head_sha": "ABCDEF1234",
         "event": "push", "html_url": f"https://github.com/opsway/osnova/actions/runs/{run_id}",
         "updated_at": "2026-11-04T11:40:00Z", "pull_requests": list(pulls),
@@ -525,6 +527,50 @@ class TestCi:
     def test_a_pull_requests_branch_counts(self):
         e = ev(a_run(branch="osnova-7-reader", pulls=[{"number": 12}]))
         assert {"uid": "github:github.com:pull:R_kgDOabc#12"} in e["refs"]
+
+    NAMED = (f"{REPO['full_name']}/tests.yml",)
+
+    def test_every_green_run_of_a_named_workflow(self):
+        e = ev(a_run("success", ci={"previous_conclusion": "success"}), green=self.NAMED)
+        every_uid_is_one(e)
+        assert e["type"] == "ci.succeeded" and "episode" not in e
+        assert e["id"] == "github:github.com:run:901:1:success"
+        assert e["title"] == f"{REPO['full_name']}: tests succeeded on main (OSNOVA-7 wire it)"
+        assert f"Run: {REPO['html_url']}/actions/runs/901" in e["summary"]
+        assert e["refs"][0]["uid"] == "github:github.com:workflow:77"
+        # The runs before it couldn't be read: still news.
+        assert ev(a_run("success"), green=self.NAMED)["type"] == "ci.succeeded"
+
+    def test_a_named_workflow_on_a_pull_request(self):
+        e = ev(a_run("success", branch="osnova-7-reader", pulls=[{"number": 12}]),
+               green=self.NAMED)
+        assert ": tests succeeded on osnova-7-reader (" in e["title"]
+        assert "Pull requests: #12" in e["summary"]
+        assert {"uid": "github:github.com:pull:R_kgDOabc#12"} in e["refs"]
+
+    def test_naming_a_workflow_changes_only_its_green_runs(self):
+        red_before = {"previous_conclusion": "failure", "last_success_id": 1}
+        assert ev(a_run("success", ci=red_before), green=self.NAMED)["type"] == "ci.recovered"
+        assert ev(a_run(), green=self.NAMED)["type"] == "ci.failed"
+        for conclusion in ("cancelled", "skipped"):
+            assert ev(a_run(conclusion), green=self.NAMED) is None
+        assert ev(a_run("success", branch="scratch"), green=self.NAMED) is None
+        assert ev(a_run("success", branch="deps", pulls=[{"number": 4}], actor=BOT),
+                  green=self.NAMED) is None
+
+    def test_a_green_run_of_a_workflow_not_named_is_no_news(self):
+        for other in (f"{REPO['full_name']}/deploy.yml", "example-org/other/tests.yml", "tests"):
+            assert ev(a_run("success"), green=(other,)) is None
+
+    @respx.mock
+    async def test_the_setting_names_the_workflows(self):
+        route = respx.post(OBSERVE).mock(return_value=httpx.Response(200, json={}))
+        await handle("github", push(a_run("success")), S)
+        assert not route.called
+        named = S.model_copy(update={
+            "green_workflows": f"example-org/other/deploy.yml, {self.NAMED[0]}"})
+        assert (await handle("github", push(a_run("success")), named))[0] == 204
+        assert route.called
 
 
 class TestReleaseAndRepository:

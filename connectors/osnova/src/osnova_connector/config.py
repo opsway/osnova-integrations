@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # The GitHub App whose comments are news, by its name (osnova-deployment says on each pull
     # request where it is live). Every other bot's stay out; empty, every bot's do.
     commenting_app: str = ""
+    # The GitHub workflows whose every green run is news, comma-separated, each
+    # <owner>/<repository>/<file in .github/workflows>. Of any other, only a green after a red is.
+    green_workflows: str = ""
     # Pub/Sub's push: the service account that signs it, and the audience it names.
     push_service_account: str = ""
     push_audience: str = ""
@@ -61,6 +64,10 @@ class Settings(BaseSettings):
     @property
     def domains(self) -> tuple[str, ...]:
         return tuple(d.strip().lower() for d in self.org_domains.split(",") if d.strip())
+
+    @property
+    def green_workflow_set(self) -> frozenset[str]:
+        return frozenset(w.strip() for w in self.green_workflows.split(",") if w.strip())
 
     @property
     def task_clients(self) -> tuple[str, ...]:
