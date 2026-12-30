@@ -227,8 +227,7 @@ class _Map:
         """Their comments count: a person's, or the App's the deployment names."""
         user = user or {}
         login = user.get("login") or ""
-        return (bool(self.commenting_app) and login == f"{self.commenting_app}[bot]"
-                or not is_bot(login, user.get("type")))
+        return login == f"{self.commenting_app}[bot]" or not is_bot(login, user.get("type"))
 
     def received(self) -> str:
         return self.rec.get("received_at") or datetime.now(UTC).isoformat()
