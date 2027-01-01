@@ -1,5 +1,5 @@
-# The readers, syncs and connector that feed OSNOVA's Mind: tests, ruff and the image. And the image advisories
-# action's tests.
+# The readers, syncs and connector that feed OSNOVA's Mind: tests, ruff and the image; for readers/mail, a Worker, tests,
+# types and its bundle. And the image advisories action's tests.
 #
 # They are what this repository is, so every pull request runs them.
 #
@@ -49,6 +49,23 @@ jobs:
             for f in */app.py */__main__.py; do
               [ ! -f "$f" ] || python -c "import $(echo "${f%.py}" | tr / .)"
             done'
+
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: readers/mail
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: the Worker's bundle (no deploy)
+        run: npm run bundle
 
   image-advisories:
     runs-on: ubuntu-latest
